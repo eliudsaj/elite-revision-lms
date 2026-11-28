@@ -1,0 +1,17 @@
+{%- macro course_cover(course) -%}
+{%- set title = course.title|lower -%}
+{%- set subject = course.subject|lower -%}
+{%- set image_url = 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=600&q=75&fm=webp' -%}
+{%- if 'kjsea' in title or 'revision' in title -%}
+{%- set image_url = 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=600&q=75&fm=webp' -%}
+{%- elif 'pre-technical' in title or 'pre technical' in title -%}
+{%- set image_url = 'https://images.unsplash.com/photo-1581092918056-0c4c3acd3789?w=600&q=75&fm=webp' -%}
+{%- elif subject in ['mathematics', 'maths'] -%}
+{%- set image_url = 'https://images.unsplash.com/photo-1509228468518-180dd4864904?w=600&q=75&fm=webp' -%}
+{%- elif subject in ['english', 'english language'] -%}
+{%- set image_url = 'https://images.unsplash.com/photo-1455390582262-044cdead277a?w=600&q=75&fm=webp' -%}
+{%- elif 'science' in subject or 'science' in title or subject == 'biology' -%}
+{%- set image_url = 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?w=600&q=75&fm=webp' -%}
+{%- endif -%}
+{{- image_url -}}
+{%- endmacro %}

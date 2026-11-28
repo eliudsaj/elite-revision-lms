@@ -1,35 +1,69 @@
-<aside class="dashboard-preview" aria-label="Interactive learner dashboard preview">
-  <div class="preview-topline"><span><i></i> LEARNER DASHBOARD</span><span class="preview-mini-badge">BASIC PLAN</span></div>
-  <div class="preview-greeting"><div><h2>Hello, Amani</h2><p>Your learning progress, all in one place.</p></div><span class="preview-streak">✦ 6-day streak</span></div>
-  <div class="preview-kpis">
-    <div><strong>11/24</strong><small>Topics completed</small></div>
-    <div><strong>4</strong><small>Tests taken</small></div>
-    <div><strong>39%</strong><small>Average score</small></div>
-    <div><strong>5</strong><small>Areas to revise</small></div>
+{% from "visual_helpers.html" import course_cover %}
+<aside class="dashboard-preview visual-showcase" aria-label="Interactive learner dashboard preview">
+  <div class="showcase-photo" data-image-fallback>
+    <img class="visual-image showcase-photo-image" src="https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=900&amp;q=75&amp;fm=webp" alt="Students learning together around a table" width="900" height="600" loading="lazy" decoding="async">
+    <div class="showcase-photo-shade"></div>
+    <div class="showcase-glass-pill"><span aria-hidden="true">✨</span> 6-Day Study Streak <i>·</i> Live Cambridge &amp; CBC Tutoring</div>
+    <div class="showcase-avatar">
+      <span class="showcase-avatar-photo" data-image-fallback>
+        <img class="visual-image avatar-photo" src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=96&amp;q=70&amp;fm=webp" alt="Amani's learner profile" width="96" height="120" loading="lazy" decoding="async">
+        <span class="avatar-initials" aria-hidden="true">A</span>
+      </span>
+      <span><strong>Amani</strong><small>Stage 6 learner</small></span>
+      <b class="avatar-status" aria-label="Online"></b>
+    </div>
   </div>
-  <div class="preview-content-grid">
-    <section class="preview-subjects">
-      <h3>My subjects</h3>
-      {% for item in preview_subjects %}
-        {% if item.course %}
-          {% set ring_offset = 138.23 * (1 - item.percent / 100) %}
-          <a class="preview-subject-row" href="{{ url_for('preview_lesson', course_id=item.course.id, lesson_id=item.course.lessons[0].id) if item.course.lessons else url_for('course_catalog') }}">
-            <svg viewBox="0 0 56 56" role="img" aria-label="{{ item.percent }} percent complete">
-              <circle class="preview-ring-track" cx="28" cy="28" r="22"></circle>
-              <circle class="preview-ring-value" cx="28" cy="28" r="22" stroke-width="6" stroke-dasharray="138.23" stroke-dashoffset="{{ ring_offset }}"></circle>
-              <text x="28" y="32">{{ item.percent }}%</text>
-            </svg>
-            <span><strong>{{ item.label }}</strong><small>{{ item.course.title }}</small><i class="preview-progress"><b class="{{ 'is-strong' if item.percent >= 75 else 'is-focus' }}" style="width:{{ item.percent }}%"></b></i></span>
-          </a>
-        {% endif %}
-      {% endfor %}
-    </section>
-    <section class="preview-revisions">
-      <div class="preview-revision-heading"><h3>Recommended revision</h3><small>Based on your recent tests.</small></div>
-      {% for item in preview_topics %}
-        <div class="preview-revision-row"><span>{{ item.title }}</span><a href="{{ url_for('preview_lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}">Revise</a></div>
-      {% endfor %}
-    </section>
+
+  <div class="showcase-content">
+    <div class="preview-greeting">
+      <div><span class="preview-kicker">CAMBRIDGE + CBC · LEARNER DASHBOARD</span><h2>Hello, Amani</h2></div>
+      <span class="preview-mini-badge">BASIC PLAN</span>
+    </div>
+    <div class="preview-kpis">
+      <div><strong>11/24</strong><small>Topics</small></div>
+      <div><strong>4</strong><small>Tests</small></div>
+      <div><strong>39%</strong><small>Average</small></div>
+      <div><strong>5</strong><small>To revise</small></div>
+    </div>
+
+    <div class="preview-content-grid">
+      <section class="preview-subjects">
+        <h3>My subjects</h3>
+        {% for item in preview_subjects %}
+          {% if item.course %}
+            {% set ring_offset = 138.23 * (1 - item.percent / 100) %}
+            <a class="preview-subject-row" href="{{ url_for('preview_lesson', course_id=item.course.id, lesson_id=item.course.lessons[0].id) if item.course.lessons else url_for('course_catalog') }}">
+              <span class="preview-subject-cover-frame" data-image-fallback>
+                <img class="visual-image preview-subject-cover" src="{{ course_cover(item.course) }}" alt="" width="56" height="56" loading="lazy" decoding="async">
+                <span class="cover-illustration" aria-hidden="true">{{ 'π' if item.course.subject == 'Mathematics' else '✦' }}</span>
+              </span>
+              <svg class="preview-subject-ring" viewBox="0 0 56 56" role="img" aria-label="{{ item.percent }} percent complete">
+                <circle class="preview-ring-track" cx="28" cy="28" r="22"></circle>
+                <circle class="preview-ring-value {{ 'is-amber' if item.percent < 75 else '' }}" cx="28" cy="28" r="22" stroke-width="6" stroke-dasharray="138.23" stroke-dashoffset="{{ ring_offset }}"></circle>
+                <text x="28" y="32">{{ item.percent }}%</text>
+              </svg>
+              <span><strong>{{ item.label }}</strong><small>{{ item.course.title }}</small><i class="preview-progress"><b class="{{ 'is-strong' if item.percent >= 75 else 'is-focus' }}" style="width:{{ item.percent }}%"></b></i></span>
+            </a>
+          {% endif %}
+        {% endfor %}
+      </section>
+
+      <section class="preview-revisions">
+        <div class="preview-revision-heading"><h3>Recommended revision</h3><small>Based on your recent tests</small></div>
+        {% for item in preview_topics[:3] %}
+          <div class="preview-revision-row">
+            <span class="preview-skill-icon skill-{{ loop.index }}" aria-hidden="true">{{ ['✎', 'Aa', '↻'][loop.index0] }}</span>
+            <span class="preview-skill-name">{{ item.title }}</span>
+            <a href="{{ url_for('preview_lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}" aria-label="Revise {{ item.title }}">→</a>
+          </div>
+        {% endfor %}
+      </section>
+    </div>
+
+    <div class="preview-feature-chips" aria-label="Learning features">
+      <a href="{{ url_for('course_catalog') }}"><span aria-hidden="true">📖</span> Notes</a>
+      <a href="{{ url_for('examinations') }}"><span aria-hidden="true">🎯</span> Timed Tests</a>
+      <a href="{{ url_for('tutors') }}"><span aria-hidden="true">👩‍🏫</span> Live Tutors</a>
+    </div>
   </div>
-  <div class="preview-interaction-note">Explore the dashboard preview <span>↗</span></div>
 </aside>

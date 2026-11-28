@@ -58,6 +58,13 @@ def test_homepage_dashboard_preview_and_single_navigation(client):
     assert b"71%" in response.data
     assert b"My subjects" in response.data
     assert b"Recommended revision" in response.data
+    assert b"showcase-photo-image" in response.data
+    assert b"photo-1522202176988-66273c2fd55f" in response.data
+    assert b"6-Day Study Streak" in response.data
+    assert b"preview-feature-chips" in response.data
+    assert response.data.count(b'loading="lazy"') >= 8
+    assert b'width="900" height="600"' in response.data
+    assert b'width="600" height="360"' in response.data
     assert response.data.count(b'<nav class="main-nav">') == 1
     assert b"Learner login" in response.data
     assert b"Parent login" in response.data
@@ -68,6 +75,10 @@ def test_homepage_dashboard_preview_and_single_navigation(client):
     assert b"#0B5D43" in skin.data
     assert b"@media (min-width: 768px)" in skin.data
     assert b".menu-toggle { display: none !important; }" in skin.data
+    assert b"object-fit: cover" in skin.data
+    assert b"prefers-reduced-motion" in skin.data
+    script = client.get("/static/app.js")
+    assert b"showFallback" in script.data
 
 
 def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
@@ -91,6 +102,8 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
             assert {course.curriculum for course in courses} == {
                 "Cambridge International", "Kenya CBC"
             }
+        assert response.data.count(b'class="visual-image course-cover-image"') == 6
+        assert b"w=600&amp;q=75&amp;fm=webp" in response.data
     finally:
         with app.app_context():
             db.session.remove()
@@ -357,7 +370,19 @@ def test_dashboard_recommends_low_scoring_lessons(client):
     assert b"Recommended revision" in response.data
     assert b"Understanding fractions" in response.data
     assert b"Revise" in response.data
-    assert b"6-day streak" in response.data
+
+
+def test_learner_dashboard_uses_visual_welcome_kpis_subjects_and_revision(client):
+    login(client)
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert b"welcome-avatar" in response.data
+    assert b"Resume Lesson" in response.data
+    assert response.data.count(b'class="kpi-icon kpi-') == 4
+    assert response.data.count(b'class="visual-image subject-cover"') == 2
+    assert b"revision-skill-icon" in response.data
+    assert b'class="button revise-button"' in response.data
+    assert b"6-Day Study Streak" in response.data
     assert b"Basic plan" in response.data
 
 

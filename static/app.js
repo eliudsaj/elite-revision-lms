@@ -1,4 +1,13 @@
 document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".visual-image").forEach((image) => {
+    const showFallback = () => {
+      image.hidden = true;
+      image.closest("[data-image-fallback]")?.classList.add("image-fallback");
+    };
+    image.addEventListener("error", showFallback, { once: true });
+    if (image.complete && !image.naturalWidth) showFallback();
+  });
+
   const accountRole = document.querySelector("#account-role");
   if (accountRole) {
     const tutorFields = document.querySelector(".tutor-fields");

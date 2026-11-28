@@ -1,24 +1,48 @@
 {% extends "base.html" %}
 {% block title %}My learning{% endblock %}
 {% block content %}
+{% from "visual_helpers.html" import course_cover %}
 <section class="dashboard-wrap new-dashboard">
-  <header class="dashboard-welcome">
-    <div>
-      <span class="eyebrow dark-eyebrow">{{ dashboard_eyebrow }}</span>
-      <h1>Hello, {{ learner.first_name }}</h1>
-      <p>Your learning progress, all in one place.</p>
+  <header class="dashboard-welcome dashboard-welcome-visual">
+    <div class="welcome-message">
+      <div class="welcome-avatar" data-image-fallback>
+        <img class="visual-image" src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=96&amp;q=70&amp;fm=webp" alt="" width="68" height="68" loading="lazy" decoding="async">
+        <span class="avatar-initials" aria-hidden="true">{{ learner.first_name[:1]|upper }}</span>
+      </div>
+      <div class="welcome-copy">
+        <span class="eyebrow dark-eyebrow">{{ dashboard_eyebrow }}</span>
+        <h1>Hello, {{ learner.first_name }}</h1>
+        <p>Your learning progress, all in one place.</p>
+        <div class="dashboard-badges">
+          <span class="streak-badge">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.8 2.5c.5 3.2-.8 4.7-2.2 6.1-1.1 1.1-2.2 2.3-2.2 4.5a3.6 3.6 0 0 0 7.2 0c0-1.3-.5-2.4-1.3-3.5 3.1 1.5 5.2 4.3 5.2 7.4a7.5 7.5 0 0 1-15 0c0-4.1 2.1-6.7 4.5-9.2 1.7-1.8 3.3-3.5 3.8-5.3Z"/></svg>
+            {{ streak_days }}-Day Study Streak
+          </span>
+          <span class="plan-pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 19 6v5c0 4.5-2.8 8.2-7 10-4.2-1.8-7-5.5-7-10V6l7-3Z"/><path d="m9 12 2 2 4-4"/></svg>{{ plan_name }}</span>
+        </div>
+      </div>
     </div>
-    <div class="dashboard-badges">
-      <span class="streak-badge">{{ streak_days }}-day streak</span>
-      <span class="plan-pill">{{ plan_name }}</span>
-    </div>
+    {% if subject_progress %}
+      {% set resume_item = subject_progress[0] %}
+      {% if resume_item.course.lessons %}
+        {% set resume_lesson = resume_item.course.lessons[0] %}
+        <a class="resume-lesson-card" href="{{ url_for('lesson', course_id=resume_item.course.id, lesson_id=resume_lesson.id) }}">
+          <span class="resume-cover-frame" data-image-fallback>
+            <img class="visual-image resume-cover" src="{{ course_cover(resume_item.course) }}" alt="" width="72" height="72" loading="lazy" decoding="async">
+            <span class="cover-illustration" aria-hidden="true">{{ 'π' if resume_item.course.subject == 'Mathematics' else '✦' }}</span>
+          </span>
+          <span class="resume-copy"><small>CONTINUE LEARNING</small><strong>Resume Lesson</strong><span>{{ resume_lesson.title }}</span></span>
+          <span class="resume-arrow" aria-hidden="true">→</span>
+        </a>
+      {% endif %}
+    {% endif %}
   </header>
 
   <div class="stat-grid dashboard-kpis">
-    <article class="stat-card"><strong>{{ completed_count }}/{{ total_topics }}</strong><span>Topics completed</span></article>
-    <article class="stat-card"><strong>{{ tests_taken }}</strong><span>Tests taken</span></article>
-    <article class="stat-card"><strong>{{ average_score }}%</strong><span>Average score</span></article>
-    <article class="stat-card"><strong>{{ areas_to_revise }}</strong><span>Areas to revise</span></article>
+    <article class="stat-card"><span class="kpi-icon kpi-complete"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8 12 2.6 2.6L16 9.5"/></svg></span><strong>{{ completed_count }}/{{ total_topics }}</strong><span>Topics completed</span></article>
+    <article class="stat-card"><span class="kpi-icon kpi-tests"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 8v5l3 2M9 3h6"/></svg></span><strong>{{ tests_taken }}</strong><span>Tests taken</span></article>
+    <article class="stat-card"><span class="kpi-icon kpi-average"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 2 5-6"/><path d="M16 7h3v3"/></svg></span><strong>{{ average_score }}%</strong><span>Average score</span></article>
+    <article class="stat-card"><span class="kpi-icon kpi-revise"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg></span><strong>{{ areas_to_revise }}</strong><span>Areas to revise</span></article>
   </div>
 
   <div class="dashboard-columns revision-columns">
@@ -31,6 +55,10 @@
         {% set course = item.course %}
         {% set ring_offset = 138.23 * (1 - item.percent / 100) %}
         <article class="subject-progress-card">
+          <div class="subject-cover-frame" data-image-fallback>
+            <img class="visual-image subject-cover" src="{{ course_cover(course) }}" alt="" width="64" height="64" loading="lazy" decoding="async">
+            <span class="cover-illustration" aria-hidden="true">{{ 'π' if course.subject == 'Mathematics' else '✦' }}</span>
+          </div>
           <div class="ring-wrap">
             <svg class="progress-ring" viewBox="0 0 56 56" role="img" aria-label="{{ item.percent }} percent complete">
               <circle class="ring-track" cx="28" cy="28" r="22"></circle>
@@ -58,16 +86,17 @@
       </div>
       {% for item in recommended %}
         <article class="revision-item">
+          <span class="revision-skill-icon skill-{{ loop.index }}" aria-hidden="true">{{ ['⌕', 'Aa', '↻', '✓'][loop.index0 % 4] }}</span>
           <div class="revision-score">{{ item.score|round|int }}%</div>
           <div class="revision-copy"><strong>{{ item.lesson.title }}</strong><small>{{ item.course.subject }} · {{ item.course.title }}</small></div>
-          <a class="button revise-button" href="{{ url_for('lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}">Revise</a>
+          <a class="button revise-button" href="{{ url_for('lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}">Revise <span aria-hidden="true">→</span></a>
         </article>
       {% else %}
         {% for item in fallback_recommended %}
           <article class="revision-item">
-            <span class="revision-topic-mark"></span>
+            <span class="revision-skill-icon skill-{{ loop.index }}" aria-hidden="true">{{ ['⌕', 'Aa', '↻', '✓'][loop.index0 % 4] }}</span>
             <div class="revision-copy"><strong>{{ item.title }}</strong><small>{{ item.course.subject }} · {{ item.lesson.title }}</small></div>
-            <a class="button revise-button" href="{{ url_for('lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}">Revise</a>
+            <a class="button revise-button" href="{{ url_for('lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}">Revise <span aria-hidden="true">→</span></a>
           </article>
         {% else %}
           <div class="revision-empty"><span>✓</span><div><strong>You’re on track</strong><p>No topics below 60% yet. Take a practice quiz to get tailored suggestions.</p></div></div>
