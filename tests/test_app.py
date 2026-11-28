@@ -47,6 +47,54 @@ def test_seeded_homepage_and_student_login(client):
     response = login(client)
     assert response.status_code == 200
     assert b"My subjects" in response.data
+    assert b"LEARNER DASHBOARD \xc2\xb7 CAMBRIDGE \xc2\xb7 KEY STAGE 2 \xc2\xb7 STAGE 6" in response.data
+
+
+def test_homepage_dashboard_preview_and_single_navigation(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert b"Hello, Amani" in response.data
+    assert b"83%" in response.data
+    assert b"71%" in response.data
+    assert b"My subjects" in response.data
+    assert b"Recommended revision" in response.data
+    assert response.data.count(b'<nav class="main-nav">') == 1
+    assert b"Learner login" in response.data
+    assert b"Parent login" in response.data
+
+    skin = client.get("/static/dashboard-skin.css")
+    assert skin.status_code == 200
+    assert b"#F4F7F5" in skin.data
+    assert b"#0B5D43" in skin.data
+    assert b"@media (min-width: 768px)" in skin.data
+    assert b".menu-toggle { display: none !important; }" in skin.data
+
+
+def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "DEMO_MODE": False,
+    })
+    with app.app_context():
+        db.create_all()
+    try:
+        response = app.test_client().get("/")
+        assert response.status_code == 200
+        assert response.data.count(b'class="course-card"') == 6
+        with app.app_context():
+            courses = Course.query.order_by(Course.id).all()
+            assert len(courses) == 6
+            assert all(course.is_published and course.lessons for course in courses)
+            assert sum(len(course.questions) for course in courses) >= 18
+            assert {course.curriculum for course in courses} == {
+                "Cambridge International", "Kenya CBC"
+            }
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.drop_all()
 
 
 def test_health_and_public_catalog_routes(client):
@@ -351,7 +399,10 @@ def test_init_db_does_not_seed_demo_content_by_default():
     assert result.exit_code == 0
     with app.app_context():
         assert User.query.count() == 0
-        assert Course.query.count() == 0
+        courses = Course.query.order_by(Course.id).all()
+        assert len(courses) == 6
+        assert all(course.is_published and course.lessons for course in courses)
+        assert sum(len(course.questions) for course in courses) >= 18
     result = runner.invoke(args=["seed-demo"])
     assert result.exit_code != 0
 

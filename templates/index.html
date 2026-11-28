@@ -9,7 +9,7 @@
     <div class="hero-actions"><a class="button button-gold" href="{{ url_for('signup') }}">Start learning <span>→</span></a><a class="text-link light" href="#courses">Explore courses <span>↓</span></a></div>
     <div class="hero-proof"><div class="proof-avatars"><span>A</span><span>J</span><span>M</span></div><div><strong>Learning without borders</strong><small>At home in Kenya, connected worldwide</small></div></div>
   </div>
-  <div class="hero-art" aria-label="Illustration of a student learning"><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-card card-top"><span class="art-check">✓</span><span><b>Great progress!</b><small>You're on a 5-day streak</small></span></div><div class="art-book">✦<span>✎</span></div><div class="art-card card-bottom"><span class="mini-chart">▂ ▄ ▆ ▇</span><span><b>Maths mastery</b><small>Keep it going</small></span></div><span class="art-sparkle sparkle-one">✦</span><span class="art-sparkle sparkle-two">✧</span></div>
+  {% include "dashboard_preview.html" %}
 </section>
 <section class="curriculum-strip"><div><span class="eyebrow dark-eyebrow">MADE FOR YOUR JOURNEY</span><strong>Two curricula. One place to thrive.</strong></div><div class="curriculum-switch"><a class="{{ 'active' if curriculum == 'Cambridge International' else '' }}" href="{{ url_for('cambridge_catalog') }}">Cambridge International</a><a class="{{ 'active' if curriculum == 'Kenya CBC' else '' }}" href="{{ url_for('cbc_catalog') }}">Kenya CBC</a></div></section>
 <section class="section features-section"><div class="section-heading"><span class="eyebrow dark-eyebrow">YOUR LEARNING, ELEVATED</span><h2>Everything you need to<br>feel ready for anything.</h2></div><div class="feature-grid">

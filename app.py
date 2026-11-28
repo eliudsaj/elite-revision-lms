@@ -149,6 +149,10 @@ class User(UserMixin, db.Model):
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
 
+    @property
+    def first_name(self):
+        return self.full_name.split(maxsplit=1)[0]
+
 
 class Course(db.Model):
     __tablename__ = "courses"
@@ -432,6 +436,9 @@ def create_app(test_config=None):
         return redirect(url_for(destination))
 
     def render_catalog(curriculum="", limit=None):
+        if Course.query.count() == 0:
+            seed_catalog_courses()
+        published_courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         courses_query = Course.query.filter_by(is_published=True)
         if curriculum in ("Cambridge International", "Kenya CBC"):
             courses_query = courses_query.filter_by(curriculum=curriculum)
@@ -439,7 +446,42 @@ def create_app(test_config=None):
         if limit is not None:
             courses_query = courses_query.limit(limit)
         courses = courses_query.all()
-        return render_template("index.html", courses=courses, curriculum=curriculum)
+        english_course = next(
+            (course for course in published_courses
+             if course.subject == "English" and course.curriculum == "Cambridge International"),
+            next((course for course in published_courses if course.subject == "English"), None),
+        )
+        math_course = next(
+            (course for course in published_courses
+             if course.subject == "Mathematics" and course.curriculum == "Cambridge International"),
+            next((course for course in published_courses if course.subject == "Mathematics"), None),
+        )
+        science_course = next(
+            (course for course in published_courses if course.subject in {"Science", "Biology"}),
+            english_course or math_course,
+        )
+        preview_subjects = [
+            {"course": english_course, "percent": 83, "label": "English — Cambridge · Stage 6"},
+            {"course": math_course, "percent": 71, "label": "Mathematics — Cambridge · Stage 6"},
+        ]
+        preview_topics = []
+        for title, course in zip(
+            ("Inference", "Vocabulary", "Retrieval", "Evidence"),
+            (english_course, english_course, math_course, science_course),
+        ):
+            if course and course.lessons:
+                preview_topics.append({
+                    "title": title,
+                    "course": course,
+                    "lesson": course.lessons[0],
+                })
+        return render_template(
+            "index.html",
+            courses=courses,
+            curriculum=curriculum,
+            preview_subjects=preview_subjects,
+            preview_topics=preview_topics,
+        )
 
     @app.get("/")
     def index():
@@ -455,8 +497,7 @@ def create_app(test_config=None):
 
     @app.get("/courses")
     def course_catalog():
-        courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
-        return render_template("index.html", courses=courses, curriculum="")
+        return render_catalog()
 
     @app.context_processor
     def template_context():
@@ -493,6 +534,8 @@ def create_app(test_config=None):
     @app.route("/examinations")
     @app.route("/exams")
     def examinations():
+        if Course.query.count() == 0:
+            seed_catalog_courses()
         courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         return render_template("examinations.html", courses=courses)
 
@@ -1213,7 +1256,8 @@ def create_app(test_config=None):
             round(sum(attempt.score_percent for attempt in all_attempts) / len(all_attempts))
             if all_attempts else 0
         )
-        completed_count = LessonProgress.query.filter_by(student_id=current_user.id).count()
+        completed_count = sum(completed for completed, _ in progress.values())
+        total_topics = sum(total for _, total in progress.values())
         legacy_bookings = TutorBooking.query.filter_by(
             student_id=current_user.id, status="upcoming"
         ).order_by(TutorBooking.scheduled_utc).limit(3).all()
@@ -1240,6 +1284,20 @@ def create_app(test_config=None):
             for course in courses for lesson in course.lessons
             if lesson.id in latest_scores and latest_scores[lesson.id] < 60
         ]
+        fallback_recommended = []
+        if not recommended:
+            fallback_labels = ("Inference", "Vocabulary", "Retrieval", "Evidence")
+            available_lessons = []
+            seen_lesson_ids = set()
+            for course in courses:
+                for lesson in course.lessons:
+                    if lesson.id not in seen_lesson_ids:
+                        seen_lesson_ids.add(lesson.id)
+                        available_lessons.append((lesson, course))
+            fallback_recommended = [
+                {"title": label, "lesson": lesson, "course": course}
+                for label, (lesson, course) in zip(fallback_labels, available_lessons)
+            ]
         subscriptions = Subscription.query.filter_by(student_id=current_user.id).first()
         subject_progress = [
             {
@@ -1253,13 +1311,45 @@ def create_app(test_config=None):
             for course in courses
         ]
         available_courses = Course.query.filter_by(is_published=True).all()
+        track_labels = []
+        curriculum_labels = []
+        level_labels = []
+        for course in courses:
+            curriculum_label = (
+                "CAMBRIDGE" if course.curriculum == "Cambridge International" else "KENYA CBC"
+            )
+            if curriculum_label not in curriculum_labels:
+                curriculum_labels.append(curriculum_label)
+            if course.level.upper() not in level_labels:
+                level_labels.append(course.level.upper())
+            track_label = f"{curriculum_label} · {course.level.upper()}"
+            if track_label not in track_labels:
+                track_labels.append(track_label)
+        dashboard_eyebrow = "LEARNER DASHBOARD"
+        if len(curriculum_labels) == 1:
+            dashboard_eyebrow += " · " + curriculum_labels[0]
+            if level_labels:
+                dashboard_eyebrow += " · " + " · ".join(level_labels[:2])
+        elif track_labels:
+            dashboard_eyebrow += " · " + " · ".join(track_labels[:2])
+        plan_name = (
+            "Diaspora Tuition Plan"
+            if subscriptions and subscriptions.plan_key == "diaspora"
+            else subscriptions.plan_name if subscriptions else "Basic plan"
+        )
         return render_template(
             "dashboard.html", courses=courses, progress=progress, attempts=attempts,
             average_score=average_score, completed_count=completed_count,
+            total_topics=total_topics,
             bookings=bookings, available_courses=available_courses,
             subject_progress=subject_progress, recommended=recommended,
+            fallback_recommended=fallback_recommended,
             tests_taken=len(all_attempts), areas_to_revise=len(recommended),
             study_streak=current_user.study_streak_days,
+            streak_days=current_user.study_streak_days,
+            plan_name=plan_name,
+            learner=current_user,
+            dashboard_eyebrow=dashboard_eyebrow,
             subscription=subscriptions,
         )
 
@@ -1502,6 +1592,8 @@ def create_app(test_config=None):
     def init_db_command():
         """Create or upgrade application tables without sample users by default."""
         apply_additive_schema_updates()
+        if Course.query.count() == 0:
+            seed_catalog_courses()
         if app.config["DEMO_MODE"]:
             seed_demo_data()
             print("Database ready. Demo data loaded.")
@@ -1560,6 +1652,92 @@ def create_app(test_config=None):
         db.session.commit()
 
     return app
+
+
+def seed_catalog_courses():
+    if Course.query.count() != 0:
+        return
+    course_data = [
+        ("Fractions", "Cambridge International", "Key Stage 2", "Mathematics", 12, 1500),
+        ("English Language", "Cambridge International", "Stage 6", "English", 12, 1500),
+        ("IGCSE Biology", "Cambridge International", "IGCSE", "Biology", 18, 2300),
+        ("Numbers and Operations", "Kenya CBC", "Grade 6", "Mathematics", 10, 1250),
+        ("Living Things", "Kenya CBC", "Grade 8", "Science", 12, 1500),
+        ("Senior School Integrated Science", "Kenya CBC", "Senior School", "Science", 16, 2000),
+    ]
+    question_bank = {
+        "Mathematics": [
+            ("What is 1/2 + 1/4?", ("2/6", "3/4", "1/6", "1/8"), "B", "Use a common denominator of 4."),
+            ("Which fraction is equivalent to 2/3?", ("4/6", "3/5", "2/6", "5/6"), "A", "Multiply the numerator and denominator by 2."),
+            ("Simplify 6/8.", ("2/3", "3/4", "4/5", "1/2"), "B", "Divide both values by 2."),
+        ],
+        "English": [
+            ("Which word is a synonym for observe?", ("Notice", "Forget", "Hide", "Divide"), "A", "Notice means to see or become aware of something."),
+            ("What is the purpose of a topic sentence?", ("State the main idea", "End a story", "List every detail", "Ask a question"), "A", "A topic sentence introduces the paragraph's main idea."),
+            ("Which punctuation mark ends a direct question?", ("Comma", "Full stop", "Question mark", "Colon"), "C", "A direct question ends with a question mark."),
+        ],
+        "Biology": [
+            ("Which structure controls what enters a cell?", ("Cell membrane", "Ribosome", "Vacuole", "Cell wall"), "A", "The cell membrane regulates movement into and out of a cell."),
+            ("Which process releases energy from glucose?", ("Respiration", "Photosynthesis", "Diffusion", "Transpiration"), "A", "Cellular respiration releases usable energy from glucose."),
+            ("Which molecule carries inherited information?", ("DNA", "Starch", "Water", "Cellulose"), "A", "DNA stores genetic information."),
+        ],
+        "Science": [
+            ("Which force pulls objects toward Earth?", ("Friction", "Gravity", "Magnetism", "Tension"), "B", "Gravity attracts objects with mass."),
+            ("Which material is a good electrical conductor?", ("Rubber", "Glass", "Copper", "Wood"), "C", "Copper allows electric charge to flow."),
+            ("What is the unit of force?", ("Joule", "Newton", "Watt", "Metre"), "B", "Force is measured in newtons."),
+        ],
+    }
+    for title, curriculum, level, subject, price_usd, price_kes in course_data:
+        course = Course(
+            title=title,
+            curriculum=curriculum,
+            level=level,
+            subject=subject,
+            price_usd=price_usd,
+            price_kes=price_kes,
+            is_published=True,
+        )
+        db.session.add(course)
+        db.session.flush()
+        lesson_obj = Lesson(
+            course_id=course.id,
+            title=(
+                "Understanding fractions" if title == "Fractions"
+                else f"Getting started with {subject.lower()}"
+            ),
+            order_index=1,
+            objectives_json=[
+                f"Explain key {subject.lower()} ideas using accurate vocabulary.",
+                f"Apply {subject.lower()} knowledge to a practical example.",
+            ],
+            notes_html=(
+                f"<p>Explore the core ideas in <strong>{escape(subject.lower())}</strong>. "
+                "Look for patterns, use evidence, and explain each step in your reasoning.</p>"
+            ),
+            examples_html=(
+                f"<p><strong>Worked example:</strong> Connect the key idea to a familiar "
+                f"{escape(subject.lower())} problem, choose a method, and check the result.</p>"
+            ),
+            pdf_url=None,
+        )
+        db.session.add(lesson_obj)
+        db.session.flush()
+        lesson_obj.pdf_url = (
+            f"/course/{course.id}/lesson/{lesson_obj.id}/resources.pdf"
+        )
+        for question_text, options, correct, explanation in question_bank[subject]:
+            db.session.add(QuizQuestion(
+                course_id=course.id,
+                lesson_id=lesson_obj.id,
+                question_text=question_text,
+                option_a=options[0],
+                option_b=options[1],
+                option_c=options[2],
+                option_d=options[3],
+                correct_option=correct,
+                explanation=explanation,
+            ))
+    db.session.commit()
 
 
 def seed_demo_data():
