@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}My learning{% endblock %}
+{% block content %}
+<section class="dashboard-wrap new-dashboard">
+  <div class="dashboard-welcome">
+    <div><span class="eyebrow dark-eyebrow">YOUR LEARNING SPACE</span><h1>Hello, {{ current_user.full_name.split()[0] }} <span class="wave">✦</span></h1><p>Your next step is closer than you think. Let’s keep moving.</p></div>
+    <div class="dashboard-badges"><span class="streak-badge">✦ {{ study_streak }}-day streak</span><span class="plan-pill">{{ 'Diaspora Tuition Plan' if subscription and subscription.plan_key == 'diaspora' else subscription.plan_name if subscription else 'Basic plan' }}</span><a class="button button-navy" href="{{ url_for('tutors') }}">Book a tutor <span>→</span></a></div>
+  </div>
+  {% if current_user.student_link_code %}<section class="learner-link-card"><div><span class="eyebrow dark-eyebrow">FAMILY ACCOUNT LINK</span><strong>Share this secure code with your parent</strong><small>They can use it to link your learning progress to their account.</small></div><code>{{ current_user.student_link_code }}</code><form method="post" action="{{ url_for('regenerate_student_link_code') }}"><button class="button button-outline button-small">Generate new code</button></form></section>{% endif %}
+  <div class="stat-grid dashboard-kpis">
+    <article class="stat-card"><span class="stat-icon peach">◎</span><small>TOPICS COMPLETED</small><strong>{{ completed_count }}</strong><span class="stat-foot">Every lesson is a win</span></article>
+    <article class="stat-card"><span class="stat-icon blue">▤</span><small>TESTS TAKEN</small><strong>{{ tests_taken }}</strong><span class="stat-foot">Keep practising your skills</span></article>
+    <article class="stat-card"><span class="stat-icon green">◉</span><small>AVERAGE SCORE</small><strong>{{ average_score }}<em>%</em></strong><span class="stat-foot">Across your completed tests</span></article>
+    <article class="stat-card"><span class="stat-icon lilac">↗</span><small>AREAS TO REVISE</small><strong>{{ areas_to_revise }}</strong><span class="stat-foot">Personalised to your results</span></article>
+  </div>
+  <div class="dashboard-columns revision-columns">
+    <section class="panel subjects-panel">
+      <div class="panel-heading"><div><span class="eyebrow dark-eyebrow">YOUR LEARNING JOURNEY</span><h2>My subjects</h2><p>Pick up right where you left off.</p></div><a class="text-link" href="{{ url_for('index') }}#courses">Explore courses <span>→</span></a></div>
+      {% for item in subject_progress %}
+        {% set course = item.course %}
+        <article class="subject-progress-card">
+          <div class="ring-wrap">
+            <svg class="progress-ring" viewBox="0 0 56 56" role="img" aria-label="{{ item.percent }} percent complete">
+              <circle class="ring-track" cx="28" cy="28" r="23"></circle>
+              <circle class="ring-value" cx="28" cy="28" r="23" style="stroke-dashoffset: {{ 144.5 * (1 - item.percent / 100) }}"></circle>
+              <text x="28" y="31">{{ item.percent }}%</text>
+            </svg>
+          </div>
+          <div class="subject-progress-info">
+            <span class="subject-kicker">{{ course.subject }} — {{ 'Cambridge' if course.curriculum == 'Cambridge International' else 'Kenya CBC' }} · {{ course.level }}</span>
+            <h3>{{ course.title }}</h3>
+            <div class="subject-bar-label"><span>{{ item.completed }} of {{ item.total }} topics complete</span><strong>{{ item.percent }}%</strong></div>
+            <div class="progress-track"><span style="width: {{ item.percent }}%"></span></div>
+          </div>
+          {% if course.lessons %}<a class="round-link" href="{{ url_for('lesson', course_id=course.id, lesson_id=course.lessons[0].id) }}" aria-label="Continue {{ course.title }}">→</a>{% endif %}
+        </article>
+      {% else %}
+        <div class="empty-state"><span>✦</span><h3>Your next big thing is out there.</h3><p>Explore a course and start learning today.</p><a class="button button-gold" href="{{ url_for('index') }}#courses">Browse subjects</a></div>
+      {% endfor %}
+      {% if available_courses %}<div class="available-courses"><h3>Discover a course</h3><div class="discover-grid">{% for course in available_courses if course not in courses %}<article><div><strong>{{ course.title }}</strong><small>{{ course.curriculum }} · {{ course.level }}</small></div><form method="post" action="{{ url_for('enroll', course_id=course.id) }}"><button class="button button-outline button-small">Enroll</button></form></article>{% endfor %}</div></div>{% endif %}
+    </section>
+    <aside class="side-stack">
+      <section class="panel revise-panel"><div class="panel-heading"><div><span class="eyebrow dark-eyebrow">YOUR NEXT BEST STEP</span><h2>Recommended revision</h2><p>Topics to revisit based on your recent tests.</p></div><span class="revise-star">✦</span></div>
+        {% for item in recommended %}<article class="revision-item"><div class="revision-score">{{ item.score|round|int }}%</div><div class="revision-copy"><strong>{{ item.lesson.title }}</strong><small>{{ item.course.subject }} · {{ item.course.title }}</small></div><a class="button button-outline revise-button" href="{{ url_for('lesson', course_id=item.course.id, lesson_id=item.lesson.id) }}">Revise <span>→</span></a></article>
+        {% else %}<div class="revision-empty"><span>✓</span><div><strong>You’re on track</strong><p>No topics below 60% yet. Take a practice quiz to get tailored suggestions.</p></div></div>{% endfor %}
+      </section>
+      <section class="panel"><div class="panel-heading"><div><h2>Recent test results</h2><p>A little progress adds up.</p></div></div>{% for attempt in attempts %}<div class="result-row"><span class="result-badge">{{ '✓' if attempt.score_percent >= 70 else '↗' }}</span><div><strong>{{ attempt.lesson.title if attempt.lesson else attempt.course.title }}</strong><small>{{ attempt.completed_at.strftime('%b %d, %Y') }}</small></div><b>{{ attempt.score_percent|round|int }}%</b></div>{% else %}<p class="muted-copy">Your quiz results will appear here once you take a test.</p>{% endfor %}</section>
+      <section class="panel tutor-panel"><div class="panel-heading"><div><span class="eyebrow dark-eyebrow">ONE-TO-ONE SUPPORT</span><h2>Upcoming tutor sessions</h2></div><a class="text-link" href="{{ url_for('tutors') }}">Find a tutor</a></div>
+        {% for booking in bookings %}<div class="booking-item"><div class="booking-date"><strong>{{ booking.scheduled_utc.strftime('%d') }}</strong><small>{{ booking.scheduled_utc.strftime('%b') }}</small></div><div><strong>{{ booking.subject }} with {{ booking.tutor.full_name }}</strong><small>{{ booking.scheduled_utc.strftime('%a, %H:%M') }} UTC{% if booking.student_timezone is defined %} · {{ student_timezones.get(booking.student_timezone, booking.student_timezone) }}{% endif %}</small></div>{% if booking.meeting_link %}<a href="{{ booking.meeting_link }}" target="_blank" rel="noopener" class="text-link">Join</a>{% endif %}</div>
+        {% else %}<p class="muted-copy">No upcoming sessions. Book a tutor for personal support.</p><a class="text-link" href="{{ url_for('tutors') }}">Explore verified tutors →</a>{% endfor %}
+      </section>
+    </aside>
+  </div>
+</section>
+{% endblock %}

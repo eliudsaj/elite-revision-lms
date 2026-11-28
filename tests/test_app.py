@@ -1,0 +1,474 @@
+from io import BytesIO
+
+import pytest
+from datetime import datetime, timedelta, timezone
+
+from app import (
+    Course,
+    ExamAttempt,
+    Lesson,
+    QuizQuestion,
+    PaymentSubmission,
+    Subscription,
+    Tutor,
+    TuitionBooking,
+    User,
+    create_app,
+    db,
+    seed_demo_data,
+)
+
+
+@pytest.fixture()
+def client():
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "DEMO_MODE": False,
+    })
+    with app.app_context():
+        db.create_all()
+        seed_demo_data()
+        yield app.test_client()
+        db.session.remove()
+        db.drop_all()
+
+
+def login(client, email="student@eliterevision.test", password="Learn123!"):
+    return client.post("/login", data={"email": email, "password": password}, follow_redirects=True)
+
+
+def test_seeded_homepage_and_student_login(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert b"Learn. Practise." in response.data
+    assert b"Fractions" in response.data
+    response = login(client)
+    assert response.status_code == 200
+    assert b"My subjects" in response.data
+
+
+def test_student_can_complete_lesson_and_submit_exam(client):
+    login(client)
+    with client.application.app_context():
+        course = Course.query.filter_by(title="Fractions").first()
+        lesson = course.lessons[0]
+        question = course.questions[0]
+        course_id, lesson_id, question_id = course.id, lesson.id, question.id
+    lesson_response = client.post(f"/lesson/{lesson_id}/complete", follow_redirects=True)
+    assert lesson_response.status_code == 200
+    response = client.get(f"/course/{course_id}/exam")
+    assert response.status_code == 200
+    response = client.post(
+        f"/course/{course_id}/exam",
+        data={f"question_{question_id}": "B"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"EXAM COMPLETE" in response.data
+    with client.application.app_context():
+        attempt = ExamAttempt.query.order_by(ExamAttempt.id.desc()).first()
+        assert attempt.score_percent == 10
+        assert attempt.total_questions == 10
+
+
+def test_parent_report_only_available_to_parent(client):
+    response = client.get("/parent")
+    assert response.status_code == 302
+    login(client, "parent@eliterevision.test")
+    response = client.get("/parent")
+    assert response.status_code == 200
+    assert b"Amani Learner" in response.data
+
+
+def test_lesson_pdf_is_downloadable(client):
+    login(client)
+    with client.application.app_context():
+        course = Course.query.filter_by(title="Fractions").first()
+        course_id, lesson_id = course.id, course.lessons[0].id
+    response = client.get(
+        f"/course/{course_id}/lesson/{lesson_id}/resources.pdf"
+    )
+    assert response.status_code == 200
+    assert response.mimetype == "application/pdf"
+    assert response.data.startswith(b"%PDF-1.4")
+
+
+def test_expired_exam_attempt_is_not_graded(client):
+    login(client)
+    with client.application.app_context():
+        course = Course.query.filter_by(title="Fractions").first()
+        course_id, question_id = course.id, course.questions[0].id
+    client.get(f"/course/{course_id}/exam")
+    with client.session_transaction() as browser_session:
+        browser_session[f"exam_started_{course_id}"] = (
+            datetime.now(timezone.utc) - timedelta(minutes=31)
+        ).timestamp()
+    response = client.post(
+        f"/course/{course_id}/exam",
+        data={f"question_{question_id}": "B"},
+    )
+    assert response.status_code == 200
+    assert b"TIME IS UP" in response.data
+    assert b"0%" in response.data
+    with client.application.app_context():
+        latest = ExamAttempt.query.order_by(ExamAttempt.id.desc()).first()
+        assert latest.score_percent == 0
+
+
+def test_course_content_requires_enrollment(client):
+    with client.application.app_context():
+        science = Course.query.filter_by(title="Forces and Materials").first()
+        science_id = science.id
+        lesson_id = science.lessons[0].id
+    login(client)
+    response = client.get(f"/course/{science_id}/lesson/{lesson_id}")
+    assert response.status_code == 403
+
+
+def test_signup_and_enroll(client):
+    response = client.post("/signup", data={
+        "full_name": "New Learner",
+        "email": "new@example.test",
+        "password": "SecurePass123",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert b"New" in response.data
+    with client.application.app_context():
+        learner = User.query.filter_by(email="new@example.test").first()
+        course = Course.query.filter_by(title="Fractions").first()
+        course_id = course.id
+        assert learner.role == "student"
+    response = client.post(f"/course/{course_id}/enroll", follow_redirects=True)
+    assert response.status_code == 200
+    assert b"Fractions" in response.data
+
+
+def test_tutor_directory_and_timezone_booking(client):
+    login(client)
+    directory = client.get("/tutors")
+    assert directory.status_code == 200
+    assert b"Verified 1-on-1 tutors" in directory.data
+    assert b"PST (USA/Canada)" in directory.data
+    with client.application.app_context():
+        tutor = Tutor.query.filter_by(verified=True).first()
+        tutor_id = tutor.id
+    local_start = (datetime.now() + timedelta(days=3)).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    )
+    response = client.post("/tutors/book", data={
+        "tutor_id": str(tutor_id),
+        "student_timezone": "America/Los_Angeles",
+        "scheduled_local": local_start.strftime("%Y-%m-%dT%H:%M"),
+        "duration_minutes": "60",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert b"Your session with David Tutor is confirmed" in response.data
+    with client.application.app_context():
+        booking = TuitionBooking.query.one()
+        assert booking.student_timezone == "America/Los_Angeles"
+        assert booking.scheduled_utc.hour == (local_start.hour + 8) % 24
+        assert booking.meeting_link.startswith("https://meet.jit.si/EliteRevision-")
+
+
+def test_tutor_booking_rejects_time_conflicts(client):
+    login(client)
+    with client.application.app_context():
+        tutor_id = Tutor.query.filter_by(verified=True).first().id
+    local_start = (datetime.now() + timedelta(days=4)).replace(
+        hour=11, minute=0, second=0, microsecond=0
+    )
+    booking_data = {
+        "tutor_id": str(tutor_id),
+        "student_timezone": "Europe/London",
+        "scheduled_local": local_start.strftime("%Y-%m-%dT%H:%M"),
+        "duration_minutes": "60",
+    }
+    assert client.post("/tutors/book", data=booking_data).status_code == 302
+    response = client.post("/tutors/book", data=booking_data, follow_redirects=True)
+    assert b"already has a session at this time" in response.data
+    with client.application.app_context():
+        assert TuitionBooking.query.count() == 1
+
+
+def test_parent_can_book_for_linked_child(client):
+    login(client, "parent@eliterevision.test")
+    response = client.get("/tutors")
+    assert response.status_code == 200
+    assert b"Amani Learner" in response.data
+    with client.application.app_context():
+        tutor_id = Tutor.query.filter_by(verified=True).first().id
+        child_id = User.query.filter_by(email="student@eliterevision.test").first().id
+    local_start = (datetime.now() + timedelta(days=5)).replace(
+        hour=12, minute=0, second=0, microsecond=0
+    )
+    response = client.post("/tutors/book", data={
+        "tutor_id": str(tutor_id),
+        "student_id": str(child_id),
+        "student_timezone": "Europe/London",
+        "scheduled_local": local_start.strftime("%Y-%m-%dT%H:%M"),
+        "duration_minutes": "30",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        booking = TuitionBooking.query.one()
+        assert booking.student_id == child_id
+        assert booking.duration_minutes == 30
+
+
+def test_dashboard_recommends_low_scoring_lessons(client):
+    login(client)
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert b"Recommended revision" in response.data
+    assert b"Understanding fractions" in response.data
+    assert b"Revise" in response.data
+    assert b"6-day streak" in response.data
+    assert b"Basic plan" in response.data
+
+
+def test_recommendation_clears_after_latest_score_reaches_sixty(client):
+    login(client)
+    with client.application.app_context():
+        lesson = Lesson.query.filter_by(title="Understanding fractions").first()
+        latest_attempt = ExamAttempt.query.filter_by(lesson_id=lesson.id).first()
+        latest_attempt.score_percent = 80
+        latest_attempt.completed_at = datetime.now(timezone.utc) + timedelta(seconds=1)
+        db.session.commit()
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert b"No topics below 60% yet" in response.data
+
+
+def test_demo_role_switcher_and_disabled_mode(client):
+    assert client.application.config["DEMO_MODE"] is False
+    response = client.get("/")
+    assert b"Prototype" not in response.data
+    client.application.config["DEMO_MODE"] = True
+    response = client.get("/demo-view/learner", follow_redirects=True)
+    assert response.status_code == 200
+    assert b"Hello, Amani" in response.data
+
+    client.application.config["DEMO_MODE"] = False
+    assert client.get("/demo-view/parent").status_code == 404
+
+
+def test_init_db_does_not_seed_demo_content_by_default():
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "DEMO_MODE": False,
+    })
+    runner = app.test_cli_runner()
+    result = runner.invoke(args=["init-db"])
+    assert result.exit_code == 0
+    with app.app_context():
+        assert User.query.count() == 0
+        assert Course.query.count() == 0
+    result = runner.invoke(args=["seed-demo"])
+    assert result.exit_code != 0
+
+
+def test_parent_can_create_child_and_link_existing_student(client):
+    login(client, "parent@eliterevision.test")
+    response = client.post("/parent/children", data={
+        "full_name": "Child Account",
+        "email": "child@example.test",
+        "password": "SecurePassword123",
+        "timezone": "Europe/London",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        child = User.query.filter_by(email="child@example.test").first()
+        assert child.parent_id is not None
+        assert child.student_link_code
+        assert child.check_password("SecurePassword123")
+
+    with client.application.app_context():
+        existing = User(
+            full_name="Existing Learner",
+            email="existing@example.test",
+            role="student",
+            student_link_code="safe-existing-code",
+        )
+        existing.set_password("SecurePassword123")
+        db.session.add(existing)
+        db.session.commit()
+    response = client.post("/parent/link-student", data={
+        "student_link_code": "safe-existing-code",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        existing = User.query.filter_by(email="existing@example.test").first()
+        parent = User.query.filter_by(email="parent@eliterevision.test").first()
+        assert existing.parent_id == parent.id
+
+
+def test_parent_and_invited_admin_can_register(client):
+    response = client.post("/register", data={
+        "role": "parent",
+        "full_name": "Self Registered Parent",
+        "email": "self.parent@example.test",
+        "password": "SecurePassword123",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        parent = User.query.filter_by(email="self.parent@example.test").first()
+        assert parent is not None and parent.role == "parent"
+        assert parent.check_password("SecurePassword123")
+
+    client.get("/logout")
+    response = client.post("/register", data={
+        "role": "admin",
+        "full_name": "Uninvited Admin",
+        "email": "uninvited.admin@example.test",
+        "password": "SecurePassword123",
+    }, follow_redirects=True)
+    assert b"Administrator registration requires a valid invitation key" in response.data
+    with client.application.app_context():
+        assert User.query.filter_by(email="uninvited.admin@example.test").first() is None
+
+    client.application.config["ADMIN_REGISTRATION_KEY"] = "private-invitation"
+    response = client.post("/register", data={
+        "role": "admin",
+        "full_name": "Invited Admin",
+        "email": "invited.admin@example.test",
+        "password": "SecurePassword123",
+        "admin_registration_key": "private-invitation",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        administrator = User.query.filter_by(email="invited.admin@example.test").first()
+        assert administrator is not None and administrator.role == "admin"
+
+
+def test_register_tutor_pending_admin_verification(client):
+    response = client.post("/register", data={
+        "role": "tutor",
+        "full_name": "New Tutor",
+        "email": "new.tutor@example.test",
+        "password": "SecurePassword123",
+        "timezone": "Africa/Nairobi",
+        "curriculum": "Kenya CBC",
+        "subjects": "English, Mathematics",
+        "tsc_credentials": "TSC-12345",
+        "hourly_rate_usd": "18",
+        "hourly_rate_kes": "2300",
+        "meeting_platform": "Jitsi",
+        "is_available": "on",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        tutor = Tutor.query.filter_by(full_name="New Tutor").first()
+        assert tutor is not None and not tutor.verified
+        tutor_id = tutor.id
+        user = User.query.filter_by(email="new.tutor@example.test").first()
+        assert user.role == "tutor" and user.check_password("SecurePassword123")
+
+    client.get("/logout")
+    login(client, "admin@eliterevision.test")
+    response = client.post(
+        f"/admin/tutors/{tutor_id}/verify",
+        data={"verification_notes": "Credentials checked"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(Tutor, tutor_id).verified
+
+
+def test_admin_can_create_course_lesson_question_and_pdf(client):
+    login(client, "admin@eliterevision.test")
+    response = client.post("/admin/courses", data={
+        "title": "New CBC Mathematics",
+        "curriculum": "Kenya CBC",
+        "level": "Grade 7",
+        "subject": "Mathematics",
+        "price_usd": "10",
+        "price_kes": "1250",
+        "is_published": "on",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        course = Course.query.filter_by(title="New CBC Mathematics").first()
+        course_id = course.id
+        assert course.is_published
+    response = client.post(
+        f"/content/course/{course_id}/lessons",
+        data={
+            "title": "Decimals",
+            "objectives": "Compare decimals\nRound decimals",
+            "notes_html": "<script>alert(1)</script><p>Place value matters.</p>",
+            "examples_html": "<p>Example: 0.5 = 0.50</p>",
+            "pdf_file": (BytesIO(b"%PDF-1.4\nlesson pack"), "revision.pdf"),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with client.application.app_context():
+        lesson = Lesson.query.filter_by(title="Decimals").first()
+        lesson_id = lesson.id
+        assert lesson.objectives_json == ["Compare decimals", "Round decimals"]
+        assert "<script>" not in lesson.notes_html
+        assert lesson.pdf_data.startswith(b"%PDF-1.4")
+    response = client.post(f"/content/lesson/{lesson_id}/questions", data={
+        "question_text": "Which is greater?",
+        "option_a": "0.5",
+        "option_b": "0.05",
+        "option_c": "0.005",
+        "option_d": "0.0005",
+        "correct_option": "A",
+        "explanation": "Compare tenths.",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        question = QuizQuestion.query.filter_by(lesson_id=lesson_id).first()
+        assert question.correct_option == "A"
+        course_id = question.course_id
+    client.get("/logout")
+    login(client)
+    client.post(f"/course/{course_id}/enroll")
+    response = client.get(f"/course/{course_id}/exam")
+    assert response.status_code == 200
+    response = client.post(
+        f"/course/{course_id}/exam",
+        data={f"question_{question.id}": "A"},
+    )
+    assert response.status_code == 200
+    assert b"100%" in response.data
+
+
+def test_mpesa_submission_requires_admin_approval_to_activate_plan(client):
+    login(client)
+    response = client.post("/subscribe", data={
+        "plan_key": "diaspora",
+        "payment_method": "mpesa",
+        "transaction_code": "QWE12345RT",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        payment = PaymentSubmission.query.one()
+        assert payment.status == "pending"
+        student_id = payment.student_id
+        existing_plan = Subscription.query.filter_by(student_id=student_id).first()
+        assert existing_plan.status == "active"
+        assert existing_plan.plan_key == "basic"
+
+    client.get("/logout")
+    login(client, "admin@eliterevision.test")
+    response = client.post(
+        f"/admin/payments/{payment.id}/approve",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with client.application.app_context():
+        subscription = Subscription.query.filter_by(student_id=student_id).one()
+        assert subscription.status == "active"
+        assert subscription.plan_key == "diaspora"
+        assert PaymentSubmission.query.one().status == "approved"
+    client.get("/logout")
+    login(client)
+    assert b"Diaspora Tuition Plan" in client.get("/dashboard").data

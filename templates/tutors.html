@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Live tutors{% endblock %}
+{% block content %}
+<section class="directory-page tutor-directory">
+  <div class="directory-hero"><div><span class="eyebrow dark-eyebrow">PERSONAL TUITION, WHEREVER YOU ARE</span><h1>Meet your next great teacher.</h1><p>Verified Cambridge and Kenya CBC teachers, flexible session times, and a live classroom wherever home happens to be.</p></div><div class="timezone-note"><span>◷</span><div><strong>Made for every time zone</strong><small>Choose your local time. We’ll take care of the conversion.</small></div></div></div>
+  <div class="directory-meta"><div><span class="eyebrow dark-eyebrow">THE RIGHT SUPPORT, RIGHT ON TIME</span><h2>Verified 1-on-1 tutors</h2></div><span class="verified-label"><i></i> {{ tutors|length }} verified educators</span></div>
+  <div class="tutor-grid">
+    {% for tutor in tutors %}
+    <article class="tutor-card">
+      <div class="tutor-card-head"><div class="tutor-avatar">{{ tutor.full_name[0] }}</div><span class="verified-pill"><i>✓</i> Verified</span></div>
+      <h3>{{ tutor.full_name }}</h3><span class="tutor-curriculum">{{ tutor.curriculum }}</span>
+      <p class="tutor-bio">{{ tutor.bio }}</p>
+      <div class="tutor-subjects">{% for subject in tutor.subjects %}<span>{{ subject }}</span>{% endfor %}</div>
+      <div class="tutor-rates"><div><strong>${{ '%.0f'|format(tutor.hourly_rate_usd) }}</strong><small>USD / hour</small></div><div><strong>KES {{ '%.0f'|format(tutor.hourly_rate_kes) }}</strong><small>Kenyan shillings / hour</small></div></div>
+      <div class="tutor-card-bottom"><span>◷ {{ student_timezones.get(tutor.timezone, tutor.timezone) }}</span>
+        {% if current_user.is_authenticated and current_user.role in ['student', 'parent'] %}<button class="button button-green book-tutor" type="button" data-tutor="{{ tutor.id }}" data-name="{{ tutor.full_name }}" data-subjects="{{ tutor.subjects|join(', ') }}">Book a session <span>→</span></button>
+        {% elif current_user.is_authenticated %}<span class="muted-copy">Learner booking</span>
+        {% else %}<a class="button button-green" href="{{ url_for('login', next=url_for('tutors')) }}">Book a session <span>→</span></a>{% endif %}
+      </div>
+    </article>
+    {% else %}<div class="empty-state"><span>✦</span><h3>New teachers are joining soon.</h3><p>Check back to meet your tutor.</p></div>{% endfor %}
+  </div>
+  {% if upcoming_bookings %}<section class="upcoming-sessions"><div class="directory-meta"><div><span class="eyebrow dark-eyebrow">YOU’RE ALL SET</span><h2>Upcoming sessions</h2></div></div><div class="session-list">{% for booking in upcoming_bookings %}<article class="session-card"><div class="booking-date"><strong>{{ booking.scheduled_utc.strftime('%d') }}</strong><small>{{ booking.scheduled_utc.strftime('%b') }}</small></div><div class="session-main"><strong>{{ booking.subject }} with {{ booking.tutor.full_name }}</strong><small>{{ booking.scheduled_utc|localtime(booking.student_timezone) }} · {{ booking.duration_minutes }} min</small>{% if current_user.role == 'parent' %}<small>For {{ booking.student.full_name }}</small>{% endif %}</div><a class="button button-outline button-small" href="{{ booking.meeting_link }}" target="_blank" rel="noopener">Join classroom ↗</a></article>{% endfor %}</div></section>{% endif %}
+</section>
+{% if current_user.is_authenticated and current_user.role in ['student', 'parent'] %}
+<dialog class="booking-dialog" id="booking-dialog" aria-labelledby="booking-title"><form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form><span class="eyebrow dark-eyebrow">LET’S FIND A TIME</span><h2 id="booking-title">Book your session</h2><p class="dialog-intro">Choose the time in your own timezone. We’ll confirm it in UTC for your tutor.</p>
+  <form method="post" action="{{ url_for('book_tutor') }}" class="booking-form">
+    <input type="hidden" name="tutor_id" id="booking-tutor-id">
+    <div class="selected-tutor"><span class="tutor-avatar small-avatar" id="booking-tutor-initial">T</span><div><strong id="booking-tutor-name">Tutor</strong><small id="booking-tutor-subjects"></small></div></div>
+    {% if current_user.role == 'parent' %}<label>Learner<select name="student_id" required>{% for child in children %}<option value="{{ child.id }}">{{ child.full_name }}</option>{% endfor %}</select></label>{% if not children %}<p class="form-warning">Link a learner to your account before booking a lesson for them.</p>{% endif %}{% endif %}
+    <label>Your time zone<select name="student_timezone" required>{% for zone, label in student_timezones.items() %}<option value="{{ zone }}" {{ 'selected' if current_user.timezone == zone else '' }}>{{ label }}</option>{% endfor %}</select></label>
+    <div class="booking-form-row"><label>Session date & local time<input type="datetime-local" name="scheduled_local" required></label><label>Duration<select name="duration_minutes"><option value="60">60 minutes</option><option value="30">30 minutes</option></select></label></div>
+    <div class="time-zone-hint">Session times update automatically for daylight-saving changes.</div>
+    <button class="button button-green button-full" {% if current_user.role == 'parent' and not children %}disabled{% endif %}>Confirm booking <span>→</span></button>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}

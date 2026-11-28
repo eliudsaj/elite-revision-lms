@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Tutor profile{% endblock %}
+{% block content %}
+<section class="builder-page"><div class="builder-heading"><div><span class="eyebrow dark-eyebrow">TUTOR WORKSPACE</span><h1>Your teaching profile</h1><p>Keep your experience, rates, subjects and availability up to date.</p></div><a class="button button-outline" href="{{ url_for('tutor_materials') }}">My materials</a></div>
+<form method="post" class="panel tutor-profile-form"><div class="profile-verification {{ 'is-published' if tutor.verified else '' }}">{{ 'Verified tutor' if tutor.verified else 'Awaiting admin verification' }}</div><div class="builder-fields">
+  <label>Curriculum<select name="curriculum"><option {{ 'selected' if tutor.curriculum == 'Cambridge International' else '' }}>Cambridge International</option><option {{ 'selected' if tutor.curriculum == 'Kenya CBC' else '' }}>Kenya CBC</option><option {{ 'selected' if tutor.curriculum == 'Both' else '' }}>Both</option></select></label>
+  <label>Subjects<input name="subjects" value="{{ tutor.subjects|join(', ') }}" required></label>
+  <label>Time zone<select name="timezone">{% for zone, label in student_timezones.items() %}<option value="{{ zone }}" {{ 'selected' if tutor.timezone == zone else '' }}>{{ label }}</option>{% endfor %}</select></label>
+  <label>Hourly rate (USD)<input type="number" min="0" step="0.01" name="hourly_rate_usd" value="{{ tutor.hourly_rate_usd }}" required></label>
+  <label>Hourly rate (KES)<input type="number" min="0" step="1" name="hourly_rate_kes" value="{{ tutor.hourly_rate_kes }}" required></label>
+  <label>Classroom platform<select name="meeting_platform">{% for platform in ['Jitsi','Google Meet','Zoom'] %}<option {{ 'selected' if tutor.meeting_platform == platform else '' }}>{{ platform }}</option>{% endfor %}</select></label>
+  <label class="builder-wide">Secure classroom URL (required for Google Meet or Zoom)<input type="url" name="meeting_link" value="{{ tutor.meeting_link or '' }}"></label>
+  <label class="builder-wide">Professional biography<textarea name="bio" rows="4">{{ tutor.bio }}</textarea></label>
+  <label>TSC credentials<input name="tsc_credentials" value="{{ tutor.tsc_credentials }}"></label>
+  <label>Cambridge credentials<input name="cambridge_credentials" value="{{ tutor.cambridge_credentials }}"></label>
+</div><label class="check-row"><input type="checkbox" name="is_available" {{ 'checked' if tutor.is_available else '' }}> Available for new tuition bookings</label><button class="button button-green">Save tutor profile</button></form></section>
+{% endblock %}

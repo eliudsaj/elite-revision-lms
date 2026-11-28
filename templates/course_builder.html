@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Course administration' if builder_role == 'admin' else 'Tutor materials' }}{% endblock %}
+{% block content %}
+<section class="builder-page">
+  <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">{{ 'ADMINISTRATION' if builder_role == 'admin' else 'TUTOR WORKSPACE' }}</span><h1>{{ 'Courses & learning content' if builder_role == 'admin' else 'My teaching materials' }}</h1><p>Create curriculum-aligned learning content, practice quizzes and revision packs.</p></div>
+  {% if builder_role == 'admin' %}<div class="admin-shortcuts"><a class="button button-outline button-small" href="{{ url_for('admin_tutors') }}">Verify tutors</a><a class="button button-outline button-small" href="{{ url_for('admin_payments') }}">Review payments</a></div>{% endif %}</div>
+  <section class="panel course-create-panel"><div class="panel-heading"><div><h2>Create a course</h2><p>{{ 'New courses are private until you publish them.' if builder_role == 'tutor' else 'Add a new course to the curriculum catalogue.' }}</p></div></div>
+    <form method="post" class="builder-course-form"><div class="builder-fields">
+      <label>Course title<input name="title" maxlength="160" required></label>
+      <label>Curriculum<select name="curriculum" required><option>Cambridge International</option><option>Kenya CBC</option></select></label>
+      <label>Level<input name="level" placeholder="Grade 6 or Stage 6" required></label>
+      <label>Subject<input name="subject" required></label>
+      <label>Price (USD)<input type="number" min="0" step="0.01" name="price_usd" value="0" required></label>
+      <label>Price (KES)<input type="number" min="0" step="1" name="price_kes" value="0" required></label>
+    </div>{% if builder_role == 'admin' %}<label class="check-row"><input type="checkbox" name="is_published"> Publish this course immediately</label>{% endif %}<button class="button button-green">Create course <span>→</span></button></form>
+  </section>
+  <div class="builder-course-list">{% for course in courses %}<article class="builder-course panel">
+    <div class="builder-course-title"><div><span class="course-level">{{ course.curriculum }} · {{ course.level }}</span><h2>{{ course.title }}</h2><p>{{ course.subject }} · ${{ '%.2f'|format(course.price_usd) }} / KES {{ '%.0f'|format(course.price_kes) }}</p></div><div class="publish-state {{ 'is-published' if course.is_published else '' }}">{{ 'Published' if course.is_published else 'Draft' }}</div></div>
+    {% if builder_role == 'admin' %}<form method="post" action="{{ url_for('publish_course', course_id=course.id) }}" class="publish-form"><button class="button button-outline button-small">{{ 'Unpublish' if course.is_published else 'Publish course' }}</button></form>{% endif %}
+    <form method="post" action="{{ url_for('create_lesson', course_id=course.id) }}" enctype="multipart/form-data" class="lesson-create-form">
+      <h3>Add a lesson</h3><div class="builder-fields">
+        <label>Lesson title<input name="title" required maxlength="160"></label>
+        <label>Learning objectives <small>One per line</small><textarea name="objectives" rows="3" placeholder="Explain equivalent fractions"></textarea></label>
+        <label>Study notes <small>Basic HTML supported</small><textarea name="notes_html" rows="5" placeholder="<p>Explain the key ideas...</p>"></textarea></label>
+        <label>Worked examples<textarea name="examples_html" rows="4" placeholder="<p>Show a worked example...</p>"></textarea></label>
+        <label>PDF revision pack<input type="file" name="pdf_file" accept="application/pdf"><small>PDF only, maximum 8 MB</small></label>
+      </div><button class="button button-green button-small">Save lesson</button>
+    </form>
+    {% for lesson in course.lessons %}<section class="builder-lesson"><div><span class="eyebrow dark-eyebrow">LESSON {{ lesson.order_index }}</span><h3>{{ lesson.title }}</h3><span class="muted-copy">{{ lesson.questions|length }} practice questions{% if lesson.pdf_data or lesson.pdf_url %} · PDF revision pack attached{% endif %}</span></div>
+      <form method="post" action="{{ url_for('create_question', lesson_id=lesson.id) }}" class="question-create-form">
+        <strong>Add a practice / exam question</strong><label>Question<input name="question_text" required></label>
+        <div class="builder-fields option-fields">{% for option in ['a','b','c','d'] %}<label>Option {{ option|upper }}<input name="option_{{ option }}" required></label>{% endfor %}</div>
+        <div class="builder-fields answer-fields"><label>Correct option<select name="correct_option"><option>A</option><option>B</option><option>C</option><option>D</option></select></label><label>Answer explanation<textarea name="explanation" rows="2"></textarea></label></div>
+        <button class="button button-outline button-small">Add question</button>
+      </form>
+    </section>{% else %}<p class="muted-copy">No lessons added to this course yet.</p>{% endfor %}
+  </article>{% else %}<section class="panel empty-state"><span>✦</span><h3>No courses yet</h3><p>Create a course above to start building learning materials.</p></section>{% endfor %}</div>
+</section>
+{% endblock %}
