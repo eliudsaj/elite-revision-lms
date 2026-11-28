@@ -72,3 +72,4 @@ pytest
 ```
 
 The test suite uses isolated in-memory SQLite databases and covers registration, parent-child linking, course and lesson authoring, PDF materials, exam grading, tutor verification and booking, dashboard revision suggestions, and subscription activation.
+# elite-revision-lms
