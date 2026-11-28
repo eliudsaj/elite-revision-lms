@@ -9,10 +9,12 @@
     <article class="tutor-card">
       <div class="tutor-card-head"><div class="tutor-avatar">{{ tutor.full_name[0] }}</div><span class="verified-pill"><i>✓</i> Verified</span></div>
       <h3>{{ tutor.full_name }}</h3><span class="tutor-curriculum">{{ tutor.curriculum }}</span>
+      <div class="tutor-rating" aria-label="Rated {{ '%.1f'|format(tutor.rating) }} out of 5">★ {{ '%.1f'|format(tutor.rating) }} <small>({{ tutor.review_count }} learner reviews)</small></div>
+      <p class="tutor-credentials"><strong>Credentials</strong> · {{ tutor.tsc_credentials }}{% if tutor.cambridge_credentials %} · {{ tutor.cambridge_credentials }}{% endif %}</p>
       <p class="tutor-bio">{{ tutor.bio }}</p>
       <div class="tutor-subjects">{% for subject in tutor.subjects %}<span>{{ subject }}</span>{% endfor %}</div>
       <div class="tutor-rates"><div><strong>${{ '%.0f'|format(tutor.hourly_rate_usd) }}</strong><small>USD / hour</small></div><div><strong>KES {{ '%.0f'|format(tutor.hourly_rate_kes) }}</strong><small>Kenyan shillings / hour</small></div></div>
-      <div class="tutor-card-bottom"><span>◷ {{ student_timezones.get(tutor.timezone, tutor.timezone) }}</span>
+      <div class="tutor-card-bottom"><span>◷ {{ student_timezones.get(tutor.timezone, tutor.timezone) }}{% if tutor.availability_summary %}<small class="tutor-availability">{{ tutor.availability_summary }}</small>{% endif %}</span>
         {% if current_user.is_authenticated and current_user.role in ['student', 'parent'] %}<button class="button button-green book-tutor" type="button" data-tutor="{{ tutor.id }}" data-name="{{ tutor.full_name }}" data-subjects="{{ tutor.subjects|join(', ') }}">Book a session <span>→</span></button>
         {% elif current_user.is_authenticated %}<span class="muted-copy">Learner booking</span>
         {% else %}<a class="button button-green" href="{{ url_for('login', next=url_for('tutors')) }}">Book a session <span>→</span></a>{% endif %}

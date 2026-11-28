@@ -16,6 +16,7 @@ from app import (
     create_app,
     db,
     seed_demo_data,
+    seed_curriculum_data,
 )
 
 
@@ -47,7 +48,7 @@ def test_seeded_homepage_and_student_login(client):
     response = login(client)
     assert response.status_code == 200
     assert b"My subjects" in response.data
-    assert b"LEARNER DASHBOARD \xc2\xb7 CAMBRIDGE \xc2\xb7 KEY STAGE 2 \xc2\xb7 STAGE 6" in response.data
+    assert b"LEARNER DASHBOARD \xc2\xb7 CAMBRIDGE \xc2\xb7 STAGE 6" in response.data
 
 
 def test_homepage_dashboard_preview_and_single_navigation(client):
@@ -97,13 +98,56 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
         with app.app_context():
             courses = Course.query.order_by(Course.id).all()
             assert len(courses) == 6
-            assert all(course.is_published and course.lessons for course in courses)
-            assert sum(len(course.questions) for course in courses) >= 18
+            assert User.query.count() == 0
+            assert all(course.is_published and 3 <= len(course.lessons) <= 4 for course in courses)
+            assert all(len(course.questions) >= 10 for course in courses)
+            assert all(
+                lesson.objectives_json and len(lesson.notes_html) > 160
+                and len(lesson.examples_html) > 100 and lesson.pdf_url
+                for course in courses for lesson in course.lessons
+            )
+            assert all(
+                question.correct_option in {"A", "B", "C", "D"}
+                and question.explanation for course in courses
+                for question in course.questions
+            )
+            assert {
+                course.title for course in courses
+            } == {
+                "Stage 6 English: Comprehension & Reading Skills",
+                "Stage 6 Mathematics: Fractions, Ratios & Geometry",
+                "Lower Secondary Combined Science: Cells, Matter & Forces",
+                "Grade 6 Mathematics & Integrated Science",
+                "Grade 8 Junior School Mathematics & Pre-Technical Studies",
+                "Grade 9 KJSEA Comprehensive Revision Pack",
+            }
             assert {course.curriculum for course in courses} == {
                 "Cambridge International", "Kenya CBC"
             }
+            preview_resources = [
+                (course.id, course.lessons[0].id) for course in courses
+            ]
+            before_counts = (
+                Course.query.count(), Lesson.query.count(), QuizQuestion.query.count(),
+                Tutor.query.filter_by(verified=True).count(),
+            )
+            seed_curriculum_data()
+            after_counts = (
+                Course.query.count(), Lesson.query.count(), QuizQuestion.query.count(),
+                Tutor.query.filter_by(verified=True).count(),
+            )
+            assert after_counts == before_counts
         assert response.data.count(b'class="visual-image course-cover-image"') == 6
         assert b"w=600&amp;q=75&amp;fm=webp" in response.data
+        tutors_response = app.test_client().get("/tutors")
+        assert tutors_response.status_code == 200
+        assert b"4 verified educators" in tutors_response.data
+        for course_id, lesson_id in preview_resources:
+            pdf_response = app.test_client().get(
+                f"/course/{course_id}/preview/{lesson_id}/resources.pdf"
+            )
+            assert pdf_response.status_code == 200
+            assert pdf_response.data.startswith(b"%PDF-1.4")
     finally:
         with app.app_context():
             db.session.remove()
@@ -113,9 +157,16 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
 def test_health_and_public_catalog_routes(client):
     assert client.get("/healthz").get_json() == {"status": "ok"}
     for path in ("/", "/cambridge", "/cbc", "/courses", "/exams"):
-        assert client.get(path).status_code == 200
+        response = client.get(path)
+        assert response.status_code == 200
+        if path in {"/courses", "/exams"}:
+            assert b"5-question diagnostic" in response.data.lower()
+            assert b"Cambridge practice" in response.data
+            assert b"Kenya CBC practice" in response.data
     with client.application.app_context():
-        course = Course.query.filter_by(title="Fractions").first()
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).first()
         course_id, lesson_id = course.id, course.lessons[0].id
     preview = client.get(f"/course/{course_id}/preview/{lesson_id}")
     assert preview.status_code == 200
@@ -127,6 +178,65 @@ def test_health_and_public_catalog_routes(client):
     assert pdf.status_code == 200
     assert pdf.mimetype == "application/pdf"
     assert pdf.data.startswith(b"%PDF-1.4")
+
+
+def test_seeded_lesson_has_instant_practice_with_explanation(client):
+    login(client)
+    with client.application.app_context():
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).one()
+        lesson = course.lessons[0]
+        course_id, lesson_id = course.id, lesson.id
+    response = client.get(f"/course/{course_id}/lesson/{lesson_id}")
+    assert response.status_code == 200
+    assert b"Check Your Understanding (Instant Practice)" in response.data
+    assert b"data-explanation=" in response.data
+    assert b"Use a common denominator of 4" in response.data
+
+
+def test_seeder_restores_missing_practice_questions_without_duplicate_rows(client):
+    with client.application.app_context():
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).one()
+        missing = QuizQuestion.query.filter_by(
+            course_id=course.id, question_text="What is 1/2 + 1/4?"
+        ).one()
+        question_count = QuizQuestion.query.count()
+        db.session.delete(missing)
+        db.session.commit()
+        seed_curriculum_data()
+        assert QuizQuestion.query.count() == question_count
+        assert QuizQuestion.query.filter_by(
+            course_id=course.id, question_text="What is 1/2 + 1/4?"
+        ).count() == 1
+
+
+@pytest.mark.parametrize("curriculum", ["Cambridge International", "Kenya CBC"])
+def test_guest_can_complete_five_question_diagnostic(client, curriculum):
+    start = client.get("/practice", query_string={"curriculum": curriculum})
+    assert start.status_code == 200
+    assert b"5-Question Diagnostic Practice" in start.data
+    assert start.data.count(b"QUESTION ") == 5
+
+    with client.application.app_context():
+        questions = QuizQuestion.query.join(Course).filter(
+            Course.curriculum == curriculum,
+            Course.is_published.is_(True),
+        ).order_by(Course.id, QuizQuestion.id).limit(5).all()
+        answers = {
+            f"question_{question.id}": question.correct_option
+            for question in questions
+        }
+    response = client.post(
+        "/practice",
+        data={"curriculum": curriculum, **answers},
+    )
+    assert response.status_code == 200
+    assert b"100%" in response.data
+    assert b"Topic mastery" in response.data
+    assert b"Create a Free Learner Account" in response.data
 
 
 @pytest.mark.parametrize(
@@ -198,7 +308,9 @@ def test_init_db_bootstraps_environment_configured_admin():
 def test_student_can_complete_lesson_and_submit_exam(client):
     login(client)
     with client.application.app_context():
-        course = Course.query.filter_by(title="Fractions").first()
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).first()
         lesson = course.lessons[0]
         question = course.questions[0]
         course_id, lesson_id, question_id = course.id, lesson.id, question.id
@@ -231,7 +343,9 @@ def test_parent_report_only_available_to_parent(client):
 def test_lesson_pdf_is_downloadable(client):
     login(client)
     with client.application.app_context():
-        course = Course.query.filter_by(title="Fractions").first()
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).first()
         course_id, lesson_id = course.id, course.lessons[0].id
     response = client.get(
         f"/course/{course_id}/lesson/{lesson_id}/resources.pdf"
@@ -244,7 +358,9 @@ def test_lesson_pdf_is_downloadable(client):
 def test_expired_exam_attempt_is_not_graded(client):
     login(client)
     with client.application.app_context():
-        course = Course.query.filter_by(title="Fractions").first()
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).first()
         course_id, question_id = course.id, course.questions[0].id
     client.get(f"/course/{course_id}/exam")
     with client.session_transaction() as browser_session:
@@ -265,7 +381,9 @@ def test_expired_exam_attempt_is_not_graded(client):
 
 def test_course_content_requires_enrollment(client):
     with client.application.app_context():
-        science = Course.query.filter_by(title="Forces and Materials").first()
+        science = Course.query.filter_by(
+            title="Lower Secondary Combined Science: Cells, Matter & Forces"
+        ).first()
         science_id = science.id
         lesson_id = science.lessons[0].id
     login(client)
@@ -283,7 +401,9 @@ def test_signup_and_enroll(client):
     assert b"New" in response.data
     with client.application.app_context():
         learner = User.query.filter_by(email="new@example.test").first()
-        course = Course.query.filter_by(title="Fractions").first()
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).first()
         course_id = course.id
         assert learner.role == "student"
     response = client.post(f"/course/{course_id}/enroll", follow_redirects=True)
@@ -296,8 +416,18 @@ def test_tutor_directory_and_timezone_booking(client):
     directory = client.get("/tutors")
     assert directory.status_code == 200
     assert b"Verified 1-on-1 tutors" in directory.data
+    assert b"4 verified educators" in directory.data
+    assert b"TSC profile:" in directory.data
+    assert b"learner reviews" in directory.data
+    assert b"Mon" in directory.data
     assert b"PST (USA/Canada)" in directory.data
     with client.application.app_context():
+        seeded_tutors = Tutor.query.filter_by(verified=True).all()
+        assert len(seeded_tutors) == 4
+        assert {tutor.timezone for tutor in seeded_tutors} == {
+            "Africa/Nairobi", "Europe/London", "America/New_York", "Asia/Dubai"
+        }
+        assert all(tutor.rating >= 4.5 and tutor.review_count > 0 for tutor in seeded_tutors)
         tutor = Tutor.query.filter_by(verified=True).first()
         tutor_id = tutor.id
     local_start = (datetime.now() + timedelta(days=3)).replace(
@@ -389,7 +519,9 @@ def test_learner_dashboard_uses_visual_welcome_kpis_subjects_and_revision(client
 def test_recommendation_clears_after_latest_score_reaches_sixty(client):
     login(client)
     with client.application.app_context():
-        lesson = Lesson.query.filter_by(title="Understanding fractions").first()
+        lesson = Lesson.query.filter(
+            Lesson.title.like("%Equivalent & Improper Fractions%")
+        ).first()
         latest_attempt = ExamAttempt.query.filter_by(lesson_id=lesson.id).first()
         latest_attempt.score_percent = 80
         latest_attempt.completed_at = datetime.now(timezone.utc) + timedelta(seconds=1)

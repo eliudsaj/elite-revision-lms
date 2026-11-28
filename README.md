@@ -13,7 +13,7 @@ flask --app app init-db
 flask --app app run
 ```
 
-By default, the database is `instance/elite_revision.db` (SQLite). `init-db` creates or upgrades the schema without adding sample accounts or courses. For Neon PostgreSQL, place `DATABASE_URL` and a persistent `SECRET_KEY` in a local `.env` file (ignored by Git), or supply them through your hosting provider:
+By default, the database is `instance/elite_revision.db` (SQLite). `init-db` creates or upgrades the schema and idempotently seeds six curriculum-aligned courses, structured lessons, practice/exam questions, and four tutor profiles. It does not create learner, parent, or admin accounts unless demo mode is explicitly enabled. The same content bootstrap runs automatically on the first non-static request, including when `DEMO_MODE=false`. For Neon PostgreSQL, place `DATABASE_URL` and a persistent `SECRET_KEY` in a local `.env` file (ignored by Git), or supply them through your hosting provider:
 
 ```bash
 export DATABASE_URL='postgresql://USER:PASSWORD@HOST/DB?sslmode=require'
@@ -75,7 +75,7 @@ Never enable demo mode or use these credentials on a public production deploymen
 
 Verified tutors can be booked in a learner's selected local time zone. Session times are stored in UTC. Jitsi rooms are generated per booking; Google Meet and Zoom classroom URLs can be configured in the tutor profile.
 
-Published courses are available at `/courses`, with curriculum tracks at `/cambridge` and `/cbc`; the first lesson in each published course is available as a free preview, including its PDF materials. `/exams` and `/examinations` list published exam courses.
+Published courses are available at `/courses`, with curriculum tracks at `/cambridge` and `/cbc`; the first lesson in each published course is available as a free preview, including its PDF materials. Lesson pages provide instant practice feedback and worked explanations. Visitors can start a free five-question Cambridge or Kenya CBC diagnostic at `/practice` from `/courses` or `/exams`, then create an account to save progress and access full revision packs. `/exams` and `/examinations` list published timed exam courses.
 
 The M-Pesa instructions use Paybill **522522**, Account **7971204**. Learners submit the transaction code and an administrator activates the plan after confirming the payment. Configure `INTASEND_PAYMENT_LINK` for the card/IntaSend checkout option and `PAYPAL_ME_URL` for PayPal. External checkout links are provider-managed; submitted external payments remain pending until an administrator confirms payment and activates the plan.
 
@@ -87,5 +87,5 @@ Plans are configured in `app.py` in USD and KES. Configure payment providers and
 pytest
 ```
 
-The test suite uses isolated in-memory SQLite databases and covers registration, parent-child linking, course and lesson authoring, PDF materials, exam grading, tutor verification and booking, dashboard revision suggestions, and subscription activation.
+The test suite uses isolated in-memory SQLite databases and covers idempotent curriculum seeding, guest diagnostics, instant lesson practice, registration, parent-child linking, course and lesson authoring, PDF materials, exam grading, tutor profiles/verification/booking, dashboard revision suggestions, and subscription activation.
 # elite-revision-lms

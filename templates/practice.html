@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Free diagnostic practice{% endblock %}
+{% block content %}
+<section class="practice-page">
+  <a class="back-link" href="{{ url_for('examinations') }}">← Examination Centre</a>
+  <div class="practice-heading">
+    <span class="eyebrow dark-eyebrow">FREE · NO ACCOUNT NEEDED</span>
+    <h1>5-Question Diagnostic Practice</h1>
+    <p>Check what you know, see clear explanations and get a topic-by-topic mastery snapshot.</p>
+  </div>
+
+  {% if result %}
+    <section class="diagnostic-result" aria-live="polite">
+      <div class="diagnostic-score">
+        <span>{{ curriculum }}</span>
+        <strong>{{ result.score }}%</strong>
+        <p>{{ result.correct }} of {{ result.total }} correct</p>
+      </div>
+      <div class="topic-mastery">
+        <h2>Topic mastery</h2>
+        {% for item in result.topic_scores %}
+          <div class="mastery-row">
+            <span>{{ item.topic }}</span>
+            <strong>{{ item.correct }}/{{ item.total }} · {{ item.percent }}%</strong>
+            <div class="mastery-track"><span style="width: {{ item.percent }}%"></span></div>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+    <div class="diagnostic-review">
+      <h2>Review your answers</h2>
+      {% for question in questions %}
+        {% set answer = answers.get(question.id, '') %}
+        <article class="answer-review {{ 'answer-correct' if answer == question.correct_option else 'answer-wrong' }}">
+          <strong>{{ loop.index }}. {{ question.question_text }}</strong>
+          <p>Your answer: {{ answer or 'Not answered' }} · Correct: {{ question.correct_option }}. {{ question['option_' ~ question.correct_option|lower] }}</p>
+          <small>{{ question.explanation }}</small>
+        </article>
+      {% endfor %}
+    </div>
+    <div class="practice-signup">
+      <div><strong>Save your progress and unlock full revision packs.</strong><p>Create a free learner account to keep your results and continue learning.</p></div>
+      <a class="button button-green" href="{{ url_for('register') }}">Create a Free Learner Account <span>→</span></a>
+    </div>
+  {% elif curriculum %}
+    <div class="diagnostic-course-label"><span>CURRICULUM</span><strong>{{ curriculum }}</strong><small>5 questions · Instant results · Topic mastery breakdown</small></div>
+    {% if questions|length == 5 %}
+      <form method="post" class="diagnostic-form">
+        <input type="hidden" name="curriculum" value="{{ curriculum }}">
+        {% for question in questions %}
+          <fieldset>
+            <legend><span>QUESTION {{ loop.index }} / 5</span>{{ question.question_text }}</legend>
+            {% for key in ['a', 'b', 'c', 'd'] %}
+              <label class="diagnostic-choice">
+                <input type="radio" name="question_{{ question.id }}" value="{{ key|upper }}" required>
+                <span><b>{{ key|upper }}</b>{{ question['option_' ~ key] }}</span>
+              </label>
+            {% endfor %}
+          </fieldset>
+        {% endfor %}
+        <button class="button button-green">See my results <span>→</span></button>
+      </form>
+    {% else %}
+      <p class="empty-note">This curriculum's diagnostic is being prepared.</p>
+    {% endif %}
+  {% else %}
+    <div class="diagnostic-choice-grid">
+      <a class="diagnostic-choice-card" href="{{ url_for('free_practice', curriculum='Cambridge International') }}">
+        <span>CAMBRIDGE INTERNATIONAL</span><strong>Start Cambridge diagnostic</strong><small>Stage 6 reading, numeracy and science topics →</small>
+      </a>
+      <a class="diagnostic-choice-card" href="{{ url_for('free_practice', curriculum='Kenya CBC') }}">
+        <span>KENYA CBC</span><strong>Start Kenya CBC diagnostic</strong><small>Grade 6 strands and KJSEA readiness →</small>
+      </a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

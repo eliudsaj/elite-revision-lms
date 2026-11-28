@@ -82,10 +82,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const options = [...option.parentElement.querySelectorAll(".practice-option")];
       options.forEach((item) => item.classList.remove("correct", "incorrect"));
       const correct = option.dataset.answer === option.dataset.correct;
-      option.classList.add(correct ? "correct" : "incorrect");
+      options.forEach((item) => {
+        item.setAttribute("aria-pressed", String(item === option));
+        if (item.dataset.answer === option.dataset.correct) {
+          item.classList.add("correct");
+        }
+      });
+      if (!correct) option.classList.add("incorrect");
       const feedback = option.parentElement.nextElementSibling;
-      feedback.textContent = correct ? "That’s right. Great work!" : "Not quite. Try another answer.";
-      feedback.style.color = correct ? "#4c9a7a" : "#b44d43";
+      const answerNote = correct
+        ? "Correct. "
+        : `Not quite. The correct answer is ${option.dataset.correct}. ${option.dataset.correctAnswer}. `;
+      feedback.textContent = `${answerNote}${option.dataset.explanation}`;
+      feedback.classList.toggle("feedback-correct", correct);
+      feedback.classList.toggle("feedback-incorrect", !correct);
     });
   });
 

@@ -2,6 +2,7 @@ import os
 import re
 import secrets
 import click
+from threading import Lock
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -25,7 +26,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-from sqlalchemy import UniqueConstraint, inspect as sqlalchemy_inspect
+from sqlalchemy import UniqueConstraint, inspect as sqlalchemy_inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -286,6 +287,9 @@ class Tutor(db.Model):
     hourly_rate_usd = db.Column(db.Numeric(8, 2), nullable=False)
     hourly_rate_kes = db.Column(db.Numeric(10, 2), nullable=False)
     timezone = db.Column(db.String(64), nullable=False, default="Africa/Nairobi")
+    rating = db.Column(db.Float, nullable=False, default=4.8)
+    review_count = db.Column(db.Integer, nullable=False, default=0)
+    availability_summary = db.Column(db.String(255), nullable=False, default="")
     meeting_platform = db.Column(db.String(30), nullable=False, default="Jitsi")
     meeting_link = db.Column(db.String(500))
     is_available = db.Column(db.Boolean, nullable=False, default=True)
@@ -394,6 +398,20 @@ def create_app(test_config=None):
         app.config["SECRET_KEY"] = secrets.token_hex(32)
     os.makedirs(app.instance_path, exist_ok=True)
     db.init_app(app)
+
+    seed_lock = Lock()
+
+    @app.before_request
+    def initialize_curriculum_content():
+        if request.endpoint == "static" or app.extensions.get("curriculum_content_ready"):
+            return
+        with seed_lock:
+            if app.extensions.get("curriculum_content_ready"):
+                return
+            apply_additive_schema_updates()
+            seed_curriculum_data()
+            app.extensions["curriculum_content_ready"] = True
+
     login_manager.init_app(app)
 
     @app.template_filter("money")
@@ -436,8 +454,7 @@ def create_app(test_config=None):
         return redirect(url_for(destination))
 
     def render_catalog(curriculum="", limit=None):
-        if Course.query.count() == 0:
-            seed_catalog_courses()
+        seed_curriculum_data()
         published_courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         courses_query = Course.query.filter_by(is_published=True)
         if curriculum in ("Cambridge International", "Kenya CBC"):
@@ -534,13 +551,13 @@ def create_app(test_config=None):
     @app.route("/examinations")
     @app.route("/exams")
     def examinations():
-        if Course.query.count() == 0:
-            seed_catalog_courses()
+        seed_curriculum_data()
         courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         return render_template("examinations.html", courses=courses)
 
     @app.route("/tutors")
     def tutors():
+        seed_curriculum_data()
         available_tutors = Tutor.query.filter_by(verified=True, is_available=True).order_by(
             Tutor.full_name
         ).all()
@@ -556,6 +573,89 @@ def create_app(test_config=None):
         return render_template(
             "tutors.html", tutors=available_tutors, children=children,
             upcoming_bookings=upcoming_bookings,
+        )
+
+    @app.route("/practice", methods=["GET", "POST"])
+    def free_practice():
+        seed_curriculum_data()
+        valid_curricula = {"Cambridge International", "Kenya CBC"}
+        result = None
+        curriculum = (
+            request.form.get("curriculum", "") if request.method == "POST"
+            else request.args.get("curriculum", "")
+        )
+        if curriculum and curriculum not in valid_curricula:
+            abort(400)
+
+        if request.method == "POST":
+            saved_ids = session.get("diagnostic_question_ids", [])
+            saved_curriculum = session.get("diagnostic_curriculum")
+            if not saved_ids or saved_curriculum != curriculum:
+                flash("Start a diagnostic test before submitting answers.", "error")
+                return redirect(url_for("free_practice", curriculum=curriculum))
+            found = QuizQuestion.query.join(Course).filter(
+                QuizQuestion.id.in_(saved_ids),
+                Course.curriculum == curriculum,
+                Course.is_published.is_(True),
+            ).all()
+            questions_by_id = {question.id: question for question in found}
+            questions = [
+                questions_by_id[question_id]
+                for question_id in saved_ids
+                if question_id in questions_by_id
+            ]
+            if len(questions) != 5:
+                session.pop("diagnostic_question_ids", None)
+                session.pop("diagnostic_curriculum", None)
+                flash("This diagnostic test is no longer available. Please start again.", "error")
+                return redirect(url_for("free_practice", curriculum=curriculum))
+            answers = {
+                question.id: request.form.get(f"question_{question.id}", "").upper()
+                for question in questions
+            }
+            correct = sum(
+                answers[question.id] == question.correct_option
+                for question in questions
+            )
+            topic_scores = {}
+            for question in questions:
+                topic = question.lesson.title if question.lesson else question.course.subject
+                score = topic_scores.setdefault(topic, {"correct": 0, "total": 0})
+                score["total"] += 1
+                score["correct"] += answers[question.id] == question.correct_option
+            result = {
+                "correct": correct,
+                "total": len(questions),
+                "score": round(correct * 100 / len(questions)),
+                "topic_scores": [
+                    {
+                        "topic": topic,
+                        "correct": score["correct"],
+                        "total": score["total"],
+                        "percent": round(score["correct"] * 100 / score["total"]),
+                    }
+                    for topic, score in topic_scores.items()
+                ],
+            }
+            session.pop("diagnostic_question_ids", None)
+            session.pop("diagnostic_curriculum", None)
+            return render_template(
+                "practice.html", curriculum=curriculum, questions=questions,
+                answers=answers, result=result,
+            )
+
+        questions = []
+        if curriculum:
+            questions = QuizQuestion.query.join(Course).filter(
+                Course.curriculum == curriculum,
+                Course.is_published.is_(True),
+            ).order_by(Course.id, QuizQuestion.id).limit(5).all()
+            if len(questions) == 5:
+                session["diagnostic_question_ids"] = [question.id for question in questions]
+                session["diagnostic_curriculum"] = curriculum
+        return render_template(
+            "practice.html", curriculum=curriculum, questions=questions,
+            answers={}, result=result,
         )
 
     @app.post("/tutors/book")
@@ -1568,6 +1668,9 @@ def create_app(test_config=None):
                 "tsc_credentials": "VARCHAR(255) NOT NULL DEFAULT ''",
                 "cambridge_credentials": "VARCHAR(255) NOT NULL DEFAULT ''",
                 "verification_notes": "TEXT",
+                "rating": "FLOAT NOT NULL DEFAULT 4.8",
+                "review_count": "INTEGER NOT NULL DEFAULT 0",
+                "availability_summary": "VARCHAR(255) NOT NULL DEFAULT ''",
             },
             "subscriptions": {
                 "plan_key": "VARCHAR(40) NOT NULL DEFAULT 'basic'",
@@ -1592,8 +1695,7 @@ def create_app(test_config=None):
     def init_db_command():
         """Create or upgrade application tables without sample users by default."""
         apply_additive_schema_updates()
-        if Course.query.count() == 0:
-            seed_catalog_courses()
+        seed_curriculum_data()
         if app.config["DEMO_MODE"]:
             seed_demo_data()
             print("Database ready. Demo data loaded.")
@@ -1654,90 +1756,1066 @@ def create_app(test_config=None):
     return app
 
 
-def seed_catalog_courses():
-    if Course.query.count() != 0:
-        return
-    course_data = [
-        ("Fractions", "Cambridge International", "Key Stage 2", "Mathematics", 12, 1500),
-        ("English Language", "Cambridge International", "Stage 6", "English", 12, 1500),
-        ("IGCSE Biology", "Cambridge International", "IGCSE", "Biology", 18, 2300),
-        ("Numbers and Operations", "Kenya CBC", "Grade 6", "Mathematics", 10, 1250),
-        ("Living Things", "Kenya CBC", "Grade 8", "Science", 12, 1500),
-        ("Senior School Integrated Science", "Kenya CBC", "Senior School", "Science", 16, 2000),
-    ]
-    question_bank = {
-        "Mathematics": [
-            ("What is 1/2 + 1/4?", ("2/6", "3/4", "1/6", "1/8"), "B", "Use a common denominator of 4."),
-            ("Which fraction is equivalent to 2/3?", ("4/6", "3/5", "2/6", "5/6"), "A", "Multiply the numerator and denominator by 2."),
-            ("Simplify 6/8.", ("2/3", "3/4", "4/5", "1/2"), "B", "Divide both values by 2."),
-        ],
-        "English": [
-            ("Which word is a synonym for observe?", ("Notice", "Forget", "Hide", "Divide"), "A", "Notice means to see or become aware of something."),
-            ("What is the purpose of a topic sentence?", ("State the main idea", "End a story", "List every detail", "Ask a question"), "A", "A topic sentence introduces the paragraph's main idea."),
-            ("Which punctuation mark ends a direct question?", ("Comma", "Full stop", "Question mark", "Colon"), "C", "A direct question ends with a question mark."),
-        ],
-        "Biology": [
-            ("Which structure controls what enters a cell?", ("Cell membrane", "Ribosome", "Vacuole", "Cell wall"), "A", "The cell membrane regulates movement into and out of a cell."),
-            ("Which process releases energy from glucose?", ("Respiration", "Photosynthesis", "Diffusion", "Transpiration"), "A", "Cellular respiration releases usable energy from glucose."),
-            ("Which molecule carries inherited information?", ("DNA", "Starch", "Water", "Cellulose"), "A", "DNA stores genetic information."),
-        ],
-        "Science": [
-            ("Which force pulls objects toward Earth?", ("Friction", "Gravity", "Magnetism", "Tension"), "B", "Gravity attracts objects with mass."),
-            ("Which material is a good electrical conductor?", ("Rubber", "Glass", "Copper", "Wood"), "C", "Copper allows electric charge to flow."),
-            ("What is the unit of force?", ("Joule", "Newton", "Watt", "Metre"), "B", "Force is measured in newtons."),
-        ],
+def _curriculum_question(text, options, correct, explanation):
+    return {
+        "text": text,
+        "options": options,
+        "correct": correct,
+        "explanation": explanation,
     }
-    for title, curriculum, level, subject, price_usd, price_kes in course_data:
-        course = Course(
-            title=title,
-            curriculum=curriculum,
-            level=level,
-            subject=subject,
-            price_usd=price_usd,
-            price_kes=price_kes,
-            is_published=True,
-        )
-        db.session.add(course)
-        db.session.flush()
-        lesson_obj = Lesson(
-            course_id=course.id,
-            title=(
-                "Understanding fractions" if title == "Fractions"
-                else f"Getting started with {subject.lower()}"
-            ),
-            order_index=1,
-            objectives_json=[
-                f"Explain key {subject.lower()} ideas using accurate vocabulary.",
-                f"Apply {subject.lower()} knowledge to a practical example.",
-            ],
-            notes_html=(
-                f"<p>Explore the core ideas in <strong>{escape(subject.lower())}</strong>. "
-                "Look for patterns, use evidence, and explain each step in your reasoning.</p>"
-            ),
-            examples_html=(
-                f"<p><strong>Worked example:</strong> Connect the key idea to a familiar "
-                f"{escape(subject.lower())} problem, choose a method, and check the result.</p>"
-            ),
-            pdf_url=None,
-        )
-        db.session.add(lesson_obj)
-        db.session.flush()
-        lesson_obj.pdf_url = (
-            f"/course/{course.id}/lesson/{lesson_obj.id}/resources.pdf"
-        )
-        for question_text, options, correct, explanation in question_bank[subject]:
-            db.session.add(QuizQuestion(
-                course_id=course.id,
-                lesson_id=lesson_obj.id,
-                question_text=question_text,
-                option_a=options[0],
-                option_b=options[1],
-                option_c=options[2],
-                option_d=options[3],
-                correct_option=correct,
-                explanation=explanation,
-            ))
+
+
+CURRICULUM_COURSES = [
+    {
+        "title": "Stage 6 English: Comprehension & Reading Skills",
+        "aliases": ["English Language"],
+        "curriculum": "Cambridge International",
+        "level": "Stage 6",
+        "subject": "English",
+        "price_usd": 12,
+        "price_kes": 1500,
+        "lessons": [
+            {
+                "title": "Inference",
+                "objectives": [
+                    "Infer a character's feelings from actions and dialogue.",
+                    "Support an inference with a precise clue from the passage.",
+                ],
+                "notes": (
+                    "<p><strong>Inference</strong> means combining a clue in the text "
+                    "with what you already know. A writer may not name a feeling "
+                    "directly; actions, word choice and dialogue help the reader work "
+                    "it out.</p><blockquote>Passage: Nia stood at the classroom door, "
+                    "turning the folded note over in her hands. When the bell rang, "
+                    "she took a deep breath and stepped inside.</blockquote>"
+                    "<p>Look for a cluster of clues rather than guessing from one word. "
+                    "Then explain how the clue supports your idea.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> Nia may feel nervous. The "
+                    "evidence is that she turns the note over repeatedly and takes a "
+                    "deep breath before entering. Those deliberate actions suggest "
+                    "uncertainty, although the passage never uses the word "
+                    "<em>nervous</em>.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Nia turns the note over and takes a deep breath. What is the strongest inference?",
+                        ("She feels nervous about going in.", "She has lost the note.", "She is angry with the bell.", "She has finished her lesson."),
+                        "A",
+                        "The repeated handling of the note and the deep breath are clues of hesitation. Together they support the inference that Nia feels nervous; the passage does not say she lost anything.",
+                    ),
+                    _curriculum_question(
+                        "Which detail most strongly supports the inference that Nia is unsure?",
+                        ("The classroom has a door.", "She turns the note over in her hands.", "The bell rings.", "She is called Nia."),
+                        "B",
+                        "Turning the note over repeatedly is a deliberate action that suggests hesitation. The other details establish the setting or sequence but reveal less about her feelings.",
+                    ),
+                    _curriculum_question(
+                        "A character 'gripped the rail as the bridge swayed'. What can you infer?",
+                        ("The character feels unsafe.", "The character is bored.", "The bridge is made of wood.", "The character is late."),
+                        "A",
+                        "Gripping a rail while a bridge sways is a protective response. It supports the inference that the character feels unsafe, but it does not identify the bridge material or the character's schedule.",
+                    ),
+                ],
+            },
+            {
+                "title": "Vocabulary in Context",
+                "objectives": [
+                    "Use nearby words and sentence clues to infer a word's meaning.",
+                    "Check that a possible meaning fits the whole passage.",
+                ],
+                "notes": (
+                    "<p>When a word is unfamiliar, read the whole sentence and the "
+                    "sentences around it. Contrast words, examples and a character's "
+                    "reaction often act as context clues. Replace the unfamiliar word "
+                    "with a possible meaning and check whether the sentence still "
+                    "makes sense.</p><blockquote>The path was <em>treacherous</em>: "
+                    "loose stones slid underfoot, and the rain had hidden the steep "
+                    "drop beside it.</blockquote>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> The loose stones and hidden "
+                    "drop make the path dangerous. Therefore <em>treacherous</em> "
+                    "means unsafe or hazardous in this sentence, not merely long or "
+                    "quiet.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "In the passage, what does 'treacherous' most nearly mean?",
+                        ("Dangerous and unreliable.", "Short and easy.", "Brightly coloured.", "Quiet and empty."),
+                        "A",
+                        "Loose stones and a hidden drop create danger. These clues show that treacherous means dangerous or unsafe here.",
+                    ),
+                    _curriculum_question(
+                        "The room was 'dim', so Musa switched on a lamp. What does 'dim' mean?",
+                        ("Not very bright.", "Very noisy.", "Extremely warm.", "Full of people."),
+                        "A",
+                        "Switching on a lamp is a response to low light. The action provides the clue that dim means not very bright.",
+                    ),
+                ],
+            },
+            {
+                "title": "Information Retrieval",
+                "objectives": [
+                    "Scan a passage for names, dates, places and stated facts.",
+                    "Select only the detail that answers the question.",
+                ],
+                "notes": (
+                    "<p><strong>Retrieval</strong> is finding information that the "
+                    "writer states directly. Read the question first, identify its "
+                    "key words, then scan for matching names, numbers or phrases. "
+                    "Keep your answer focused; do not add an inference when a fact "
+                    "is requested.</p><blockquote>The school garden club meets on "
+                    "Wednesdays at 3:30 p.m. behind the library. Members bring a "
+                    "small notebook to record plant growth.</blockquote>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> Asked where the club meets? "
+                    "Scan for the place phrase: <em>behind the library</em>. The time "
+                    "and notebook are useful facts, but they do not answer where.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "When does the school garden club meet?",
+                        ("On Wednesdays at 3:30 p.m.", "Every Friday morning.", "Behind the library.", "At the end of term."),
+                        "A",
+                        "The passage states that the club meets on Wednesdays at 3:30 p.m. 'Behind the library' is the location, not the time.",
+                    ),
+                    _curriculum_question(
+                        "What do members bring to record plant growth?",
+                        ("A watering can.", "A small notebook.", "A camera.", "A seed catalogue."),
+                        "B",
+                        "The final sentence says members bring a small notebook to record plant growth. The other objects are not mentioned.",
+                    ),
+                    _curriculum_question(
+                        "Where does the garden club meet?",
+                        ("In the science laboratory.", "Beside the main gate.", "Behind the library.", "At the sports field."),
+                        "C",
+                        "The passage directly gives the location as behind the library. This is a retrieval question, so use the stated phrase rather than infer a different place.",
+                    ),
+                ],
+            },
+            {
+                "title": "Textual Evidence",
+                "objectives": [
+                    "Choose a short quotation that proves an answer.",
+                    "Explain the link between evidence and an idea.",
+                ],
+                "notes": (
+                    "<p>Strong reading answers connect an idea to <strong>textual "
+                    "evidence</strong>. Select the shortest phrase that clearly "
+                    "supports your point, put it in quotation marks, and explain "
+                    "what it shows. A quotation by itself is not a full explanation.</p>"
+                    "<blockquote>At dawn, Kito swept the steps, filled the birds' "
+                    "water bowl and left a handful of seed on the wall.</blockquote>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> Kito is considerate towards "
+                    "the birds. The phrase <em>filled the birds' water bowl</em> is "
+                    "useful evidence because it shows him caring for their needs.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Which quotation best supports the idea that Kito cares for the birds?",
+                        ("At dawn", "swept the steps", "filled the birds' water bowl", "on the wall"),
+                        "C",
+                        "The action of filling the birds' water bowl directly shows care for them. The other phrases describe time, another task or location.",
+                    ),
+                    _curriculum_question(
+                        "Which is the strongest way to support an answer about a character?",
+                        ("Give a relevant short quotation and explain its meaning.", "Copy the whole passage without comment.", "Guess what the character might do later.", "List unrelated adjectives."),
+                        "A",
+                        "A focused quotation provides evidence, and an explanation links that evidence to the idea. Copying everything or guessing does not show how the text supports the answer.",
+                    ),
+                ],
+            },
+        ],
+    },
+    {
+        "title": "Stage 6 Mathematics: Fractions, Ratios & Geometry",
+        "aliases": ["Fractions"],
+        "curriculum": "Cambridge International",
+        "level": "Stage 6",
+        "subject": "Mathematics",
+        "price_usd": 12,
+        "price_kes": 1500,
+        "lessons": [
+            {
+                "title": "Understanding fractions: Equivalent & Improper Fractions",
+                "objectives": [
+                    "Find equivalent fractions by scaling numerator and denominator equally.",
+                    "Convert between mixed numbers and improper fractions.",
+                ],
+                "notes": (
+                    "<p>Equivalent fractions name the same amount. Multiply or divide "
+                    "the numerator and denominator by the same non-zero number. To "
+                    "convert a mixed number to an improper fraction, multiply the "
+                    "whole number by the denominator, then add the numerator.</p>"
+                    "<p>For addition or subtraction, first write fractions with a "
+                    "common denominator. Simplify the final answer when possible.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> Convert 2 3/5 to an "
+                    "improper fraction: (2 × 5 + 3)/5 = 13/5. To add 1/2 + 1/4, "
+                    "rewrite 1/2 as 2/4, then 2/4 + 1/4 = 3/4.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "What is 1/2 + 1/4?",
+                        ("2/6", "3/4", "1/6", "1/8"),
+                        "B",
+                        "Use a common denominator of 4: 1/2 becomes 2/4. Add the numerators, 2 + 1 = 3, and keep the denominator 4, giving 3/4.",
+                    ),
+                    _curriculum_question(
+                        "Which fraction is equivalent to 2/3?",
+                        ("4/6", "3/5", "2/6", "5/6"),
+                        "A",
+                        "Multiply both parts by 2: (2 × 2)/(3 × 2) = 4/6. The value stays the same because numerator and denominator were scaled equally.",
+                    ),
+                    _curriculum_question(
+                        "Convert 2 3/5 to an improper fraction.",
+                        ("10/5", "11/5", "13/5", "15/5"),
+                        "C",
+                        "Multiply the whole number by the denominator: 2 × 5 = 10. Add the numerator: 10 + 3 = 13, then keep the denominator 5. The result is 13/5.",
+                    ),
+                    _curriculum_question(
+                        "Simplify 6/8 to its lowest terms.",
+                        ("2/3", "3/4", "4/5", "1/2"),
+                        "B",
+                        "The highest common factor of 6 and 8 is 2. Divide both by 2: 6/8 = 3/4.",
+                    ),
+                ],
+            },
+            {
+                "title": "Percentages & Ratios",
+                "objectives": [
+                    "Convert percentages to fractions and find a percentage of an amount.",
+                    "Simplify and use ratios while preserving order.",
+                ],
+                "notes": (
+                    "<p>A percentage is a number of parts per hundred. To find a "
+                    "percentage of an amount, convert the percentage to a fraction "
+                    "or decimal and multiply. A ratio compares quantities in a "
+                    "given order; simplify it by dividing every part by the same "
+                    "common factor.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> 25% of 80 = 0.25 × 80 = 20. "
+                    "For a ratio 12:18, divide both terms by 6 to get 2:3. The "
+                    "order remains important.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "What is 25% of 80?",
+                        ("15", "20", "25", "40"),
+                        "B",
+                        "25% is one quarter. One quarter of 80 is 80 ÷ 4 = 20.",
+                    ),
+                    _curriculum_question(
+                        "Simplify the ratio 12:18.",
+                        ("2:3", "3:2", "6:9", "4:9"),
+                        "A",
+                        "The greatest common factor is 6. Divide both terms by 6: 12:18 becomes 2:3.",
+                    ),
+                    _curriculum_question(
+                        "A KSh 500 book is reduced by 10%. What is the sale price?",
+                        ("KSh 450", "KSh 490", "KSh 500", "KSh 550"),
+                        "A",
+                        "10% of 500 is 50. Subtract the discount from the original price: 500 − 50 = KSh 450.",
+                    ),
+                ],
+            },
+            {
+                "title": "Angles & Area",
+                "objectives": [
+                    "Use straight-line and triangle angle facts.",
+                    "Calculate rectangle and triangle areas using correct units.",
+                ],
+                "notes": (
+                    "<p>Angles on a straight line total 180°, and angles in a "
+                    "triangle total 180°. Rectangle area is length × width. Triangle "
+                    "area is one half × base × perpendicular height. Area is written "
+                    "in square units.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> A triangle with base 8 cm "
+                    "and perpendicular height 5 cm has area ½ × 8 × 5 = 20 cm². "
+                    "The half is essential because a triangle is half of a matching "
+                    "parallelogram.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Two angles on a straight line are 125° and x°. Find x.",
+                        ("45°", "55°", "65°", "125°"),
+                        "B",
+                        "Angles on a straight line sum to 180°. Therefore x = 180° − 125° = 55°.",
+                    ),
+                    _curriculum_question(
+                        "A rectangle is 9 cm long and 4 cm wide. What is its area?",
+                        ("13 cm²", "26 cm²", "36 cm²", "72 cm²"),
+                        "C",
+                        "Area = length × width = 9 × 4 = 36. Since this is area, the unit is square centimetres (cm²).",
+                    ),
+                    _curriculum_question(
+                        "A triangle has base 10 cm and height 6 cm. Find its area.",
+                        ("16 cm²", "30 cm²", "60 cm²", "120 cm²"),
+                        "B",
+                        "Triangle area = ½ × base × perpendicular height = ½ × 10 × 6 = 30 cm².",
+                    ),
+                ],
+            },
+        ],
+    },
+    {
+        "title": "Lower Secondary Combined Science: Cells, Matter & Forces",
+        "aliases": ["Forces and Materials", "IGCSE Biology"],
+        "curriculum": "Cambridge International",
+        "level": "Lower Secondary (KS3)",
+        "subject": "Combined Science",
+        "price_usd": 15,
+        "price_kes": 1850,
+        "lessons": [
+            {
+                "title": "Cells & Microorganisms",
+                "objectives": [
+                    "Identify key structures shared by plant and animal cells.",
+                    "Explain how microorganisms can be useful or harmful.",
+                ],
+                "notes": (
+                    "<p>Cells are the basic units of living organisms. Both plant "
+                    "and animal cells have a cell membrane, cytoplasm and nucleus. "
+                    "Plant cells also have a cellulose cell wall, chloroplasts in "
+                    "many green tissues, and a large permanent vacuole.</p>"
+                    "<p>Microorganisms include bacteria, microscopic fungi and "
+                    "protoctists. Some decompose waste or help make food; others "
+                    "cause disease. Good evidence distinguishes the organism from "
+                    "its effect.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> A leaf cell contains "
+                    "chloroplasts that absorb light for photosynthesis. A cheek cell "
+                    "has no cell wall or chloroplasts, but both cells have a nucleus "
+                    "and cell membrane.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Which structure controls what enters and leaves a cell?",
+                        ("Cell membrane", "Ribosome", "Vacuole", "Cell wall"),
+                        "A",
+                        "The cell membrane forms a selective boundary and controls exchange with the surroundings. The cell wall supports a plant cell but is not the selectively controlling boundary.",
+                    ),
+                    _curriculum_question(
+                        "Which structure is found in a typical plant cell but not an animal cell?",
+                        ("Nucleus", "Cytoplasm", "Cellulose cell wall", "Cell membrane"),
+                        "C",
+                        "Plant cells have a cellulose cell wall outside the membrane. Both plant and animal cells have nuclei, cytoplasm and cell membranes.",
+                    ),
+                    _curriculum_question(
+                        "How do decomposer microorganisms help an ecosystem?",
+                        ("They recycle nutrients from dead material.", "They stop all plant growth.", "They turn sunlight directly into soil.", "They remove every predator."),
+                        "A",
+                        "Decomposers break down dead organisms and waste, returning nutrients to the environment where plants can use them.",
+                    ),
+                    _curriculum_question(
+                        "Which action most reduces the spread of many harmful microbes?",
+                        ("Washing hands with soap.", "Sharing drinking cups.", "Leaving food uncovered.", "Using the same tissue repeatedly."),
+                        "A",
+                        "Soap and water remove many microbes from hands and reduce transfer to surfaces, food and other people.",
+                    ),
+                ],
+            },
+            {
+                "title": "States of Matter & Particles",
+                "objectives": [
+                    "Describe particle arrangement and movement in solids, liquids and gases.",
+                    "Explain melting, evaporation and condensation using energy transfer.",
+                ],
+                "notes": (
+                    "<p>In a solid, particles are close together and vibrate around "
+                    "fixed positions. In a liquid, particles remain close but move "
+                    "past one another. In a gas, particles are far apart and move "
+                    "rapidly in random directions.</p><p>Heating transfers energy "
+                    "to particles. During a change of state, energy changes the "
+                    "arrangement or separation of particles; the temperature may "
+                    "stay constant until the change is complete.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> When liquid water evaporates, "
+                    "some faster-moving surface particles escape into the air. "
+                    "Evaporation can happen below the boiling point.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "How are particles arranged in a solid?",
+                        ("Far apart and moving freely.", "Close together, vibrating in fixed positions.", "Close together and flowing past one another.", "Not made of particles."),
+                        "B",
+                        "Solid particles are closely packed and cannot move from place to place; they vibrate around fixed positions.",
+                    ),
+                    _curriculum_question(
+                        "What happens during evaporation?",
+                        ("Some surface particles escape from a liquid into a gas.", "A gas becomes a solid instantly.", "All liquid particles stop moving.", "The liquid must always reach 100°C."),
+                        "A",
+                        "Evaporation occurs when higher-energy particles at a liquid's surface escape into the gas state. It can occur below the boiling point.",
+                    ),
+                    _curriculum_question(
+                        "What is condensation?",
+                        ("A solid changing directly to a gas.", "A gas changing into a liquid.", "A liquid changing into a solid.", "A liquid changing into a gas."),
+                        "B",
+                        "Condensation is the change from gas to liquid. It happens when particles lose energy and come closer together.",
+                    ),
+                ],
+            },
+            {
+                "title": "Forces & Energy",
+                "objectives": [
+                    "Recognise balanced and unbalanced forces.",
+                    "Describe energy transfers and calculate work from force and distance.",
+                ],
+                "notes": (
+                    "<p>A force is a push or pull measured in newtons (N). Balanced "
+                    "forces do not change an object's motion; an unbalanced resultant "
+                    "force can change speed or direction. Friction opposes motion "
+                    "between surfaces, while gravity attracts masses.</p>"
+                    "<p>Energy is transferred between stores. Work done = force × "
+                    "distance moved in the direction of the force, measured in joules.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> A 5 N force moves a box 3 m "
+                    "in the force's direction. Work done = 5 × 3 = 15 J. If opposing "
+                    "forces balance the push, the box's motion does not change.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Which force pulls objects towards Earth?",
+                        ("Friction", "Gravity", "Magnetism", "Tension"),
+                        "B",
+                        "Gravity is the attractive force between masses. Near Earth, it pulls objects towards the planet's centre.",
+                    ),
+                    _curriculum_question(
+                        "A 5 N force moves an object 3 m. How much work is done?",
+                        ("8 J", "15 J", "2 J", "30 J"),
+                        "B",
+                        "Work done = force × distance in the direction of the force = 5 N × 3 m = 15 joules.",
+                    ),
+                    _curriculum_question(
+                        "What is the unit of force?",
+                        ("Joule", "Newton", "Watt", "Metre"),
+                        "B",
+                        "Force is measured in newtons (N). A joule measures energy or work, and a watt measures power.",
+                    ),
+                ],
+            },
+        ],
+    },
+    {
+        "title": "Grade 6 Mathematics & Integrated Science",
+        "aliases": ["Numbers and Operations"],
+        "curriculum": "Kenya CBC",
+        "level": "Grade 6",
+        "subject": "Mathematics & Integrated Science",
+        "price_usd": 10,
+        "price_kes": 1250,
+        "lessons": [
+            {
+                "title": "Numbers & Fractions",
+                "objectives": [
+                    "Compare and order fractions using equivalent fractions.",
+                    "Solve everyday problems with fractions and decimals.",
+                ],
+                "notes": (
+                    "<p><strong>KICD strand — Numbers:</strong> A fraction describes "
+                    "equal parts of a whole or a group. To compare fractions, make "
+                    "equivalent fractions with a common denominator. For example, "
+                    "3/4 = 6/8, so 3/4 is greater than 5/8.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> A farmer uses 2/5 of a "
+                    "25-litre container. Calculate 25 ÷ 5 = 5 litres for one fifth, "
+                    "then 2 × 5 = 10 litres for two fifths.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Which fraction is greater: 3/4 or 5/8?",
+                        ("3/4", "5/8", "They are equal.", "It cannot be determined."),
+                        "A",
+                        "Write 3/4 as 6/8. Since 6/8 is greater than 5/8, 3/4 is the greater fraction.",
+                    ),
+                    _curriculum_question(
+                        "A 25-litre container is 2/5 full. How much water is in it?",
+                        ("5 litres", "10 litres", "15 litres", "20 litres"),
+                        "B",
+                        "Find one fifth: 25 ÷ 5 = 5 litres. Two fifths is 2 × 5 = 10 litres.",
+                    ),
+                    _curriculum_question(
+                        "What is 0.6 written as a fraction in simplest form?",
+                        ("6/100", "3/5", "1/6", "6/5"),
+                        "B",
+                        "0.6 is 6/10. Divide numerator and denominator by 2 to get 3/5.",
+                    ),
+                    _curriculum_question(
+                        "Calculate 2 1/4 + 1 1/2.",
+                        ("3 1/4", "3 3/4", "2 3/4", "4"),
+                        "B",
+                        "Rewrite 1 1/2 as 1 2/4. Add whole numbers 2 + 1 = 3 and fractions 1/4 + 2/4 = 3/4, giving 3 3/4.",
+                    ),
+                ],
+            },
+            {
+                "title": "Measurement & Geometry",
+                "objectives": [
+                    "Convert common metric units before calculating.",
+                    "Find perimeter and area of rectangles and recognise right angles.",
+                ],
+                "notes": (
+                    "<p><strong>KICD strand — Measurement and Geometry:</strong> "
+                    "Convert lengths to the same unit before adding or comparing. "
+                    "Perimeter is the total distance around a shape. Rectangle area "
+                    "is length × width, expressed in square units. A right angle is "
+                    "90°.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> A 7 m by 4 m garden has "
+                    "perimeter 7 + 4 + 7 + 4 = 22 m and area 7 × 4 = 28 m². "
+                    "Perimeter and area answer different questions.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "What is the perimeter of a rectangle 7 m long and 4 m wide?",
+                        ("11 m", "22 m", "28 m", "44 m"),
+                        "B",
+                        "Perimeter = 2 × (length + width) = 2 × (7 + 4) = 22 m.",
+                    ),
+                    _curriculum_question(
+                        "A floor is 6 m long and 5 m wide. What is its area?",
+                        ("11 m²", "22 m²", "30 m²", "60 m²"),
+                        "C",
+                        "Area of a rectangle = length × width = 6 × 5 = 30 square metres.",
+                    ),
+                    _curriculum_question(
+                        "How many centimetres are in 2.5 metres?",
+                        ("25 cm", "205 cm", "250 cm", "2,500 cm"),
+                        "C",
+                        "One metre is 100 centimetres. Therefore 2.5 × 100 = 250 cm.",
+                    ),
+                ],
+            },
+            {
+                "title": "Living Things & Environment",
+                "objectives": [
+                    "Describe how organisms depend on their environment.",
+                    "Identify a producer and trace a simple food chain.",
+                ],
+                "notes": (
+                    "<p><strong>KICD strand — Living Things and Environment:</strong> "
+                    "A habitat supplies organisms with food, water, air and shelter. "
+                    "Green plants are producers because they make food using light. "
+                    "Consumers obtain energy by eating plants or other animals. "
+                    "Healthy environments conserve resources and reduce pollution.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> In grass → grasshopper → "
+                    "frog, grass is the producer, the grasshopper is the primary "
+                    "consumer and the frog is a secondary consumer. The arrows show "
+                    "the direction of energy transfer.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "In the food chain grass → grasshopper → frog, which organism is the producer?",
+                        ("Grass", "Grasshopper", "Frog", "All three equally"),
+                        "A",
+                        "Grass makes its own food using light, so it is the producer. The grasshopper and frog are consumers.",
+                    ),
+                    _curriculum_question(
+                        "Which practice best helps conserve a local water source?",
+                        ("Dumping oil into drains.", "Planting vegetation along the bank.", "Removing all nearby plants.", "Leaving litter on the shore."),
+                        "B",
+                        "Vegetation can reduce soil erosion and help filter runoff. Dumping oil or litter pollutes the water, while removing plants can increase erosion.",
+                    ),
+                    _curriculum_question(
+                        "What does a habitat provide to an organism?",
+                        ("Only sunlight.", "Food, water, air and shelter.", "Only other animals.", "A place without resources."),
+                        "B",
+                        "A habitat provides the resources an organism needs to survive, including food, water, air and shelter.",
+                    ),
+                ],
+            },
+        ],
+    },
+    {
+        "title": "Grade 8 Junior School Mathematics & Pre-Technical Studies",
+        "aliases": ["Living Things"],
+        "curriculum": "Kenya CBC",
+        "level": "Grade 8",
+        "subject": "Mathematics & Pre-Technical Studies",
+        "price_usd": 12,
+        "price_kes": 1500,
+        "lessons": [
+            {
+                "title": "Algebraic Expressions",
+                "objectives": [
+                    "Collect like terms and substitute values into expressions.",
+                    "Form an expression from a short real-world situation.",
+                ],
+                "notes": (
+                    "<p>In an algebraic expression, letters represent numbers. "
+                    "Like terms have the same variable part and powers: 3x and 5x "
+                    "are like terms, but 3x and 3y are not. Collect like terms by "
+                    "adding or subtracting their coefficients.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> Simplify 4x + 3 − 2x + 5. "
+                    "Collect variable terms: 4x − 2x = 2x. Collect constants: "
+                    "3 + 5 = 8. The simplified expression is 2x + 8.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "Simplify 4x + 3 − 2x + 5.",
+                        ("2x + 8", "6x + 8", "2x + 2", "8x"),
+                        "A",
+                        "Collect like terms: 4x − 2x = 2x and 3 + 5 = 8. The result is 2x + 8.",
+                    ),
+                    _curriculum_question(
+                        "Find 3a + 2 when a = 4.",
+                        ("10", "12", "14", "18"),
+                        "C",
+                        "Substitute a = 4: 3 × 4 + 2 = 12 + 2 = 14.",
+                    ),
+                    _curriculum_question(
+                        "Which expression represents 'five less than twice n'?",
+                        ("5 − 2n", "2n − 5", "2(n − 5)", "n + 10"),
+                        "B",
+                        "Twice n is 2n. Five less than that means subtract 5, giving 2n − 5.",
+                    ),
+                    _curriculum_question(
+                        "Expand 3(y + 2).",
+                        ("3y + 2", "3y + 6", "y + 6", "6y"),
+                        "B",
+                        "Multiply each term inside the brackets by 3: 3 × y + 3 × 2 = 3y + 6.",
+                    ),
+                ],
+            },
+            {
+                "title": "Pythagorean Theorem",
+                "objectives": [
+                    "Identify the hypotenuse in a right-angled triangle.",
+                    "Use a² + b² = c² to find a missing side.",
+                ],
+                "notes": (
+                    "<p>In a right-angled triangle, the side opposite the 90° angle "
+                    "is the hypotenuse and is the longest side. The Pythagorean "
+                    "theorem states a² + b² = c², where c is the hypotenuse. "
+                    "Substitute the two known side lengths, solve, then check "
+                    "whether the answer is sensible.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> If the shorter sides are "
+                    "6 cm and 8 cm, c² = 6² + 8² = 36 + 64 = 100. Therefore "
+                    "c = √100 = 10 cm.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "A right triangle has shorter sides 6 cm and 8 cm. Find the hypotenuse.",
+                        ("9 cm", "10 cm", "12 cm", "14 cm"),
+                        "B",
+                        "Apply a² + b² = c²: 6² + 8² = 36 + 64 = 100. Take the positive square root, so c = 10 cm.",
+                    ),
+                    _curriculum_question(
+                        "Which side is the hypotenuse?",
+                        ("The side opposite the right angle.", "The shortest side.", "Any side touching the right angle.", "The side next to the smallest angle."),
+                        "A",
+                        "The hypotenuse is defined as the side opposite the 90° angle. It is also the longest side of a right-angled triangle.",
+                    ),
+                    _curriculum_question(
+                        "A right triangle has hypotenuse 13 cm and one shorter side 5 cm. Find the other side.",
+                        ("8 cm", "10 cm", "12 cm", "18 cm"),
+                        "C",
+                        "Let the missing side be b. Then b² = 13² − 5² = 169 − 25 = 144, so b = 12 cm.",
+                    ),
+                ],
+            },
+            {
+                "title": "Basic Electronics & Technical Drawing",
+                "objectives": [
+                    "Recognise the purpose of a cell, switch and load in a circuit.",
+                    "Read simple technical drawings and use clear line conventions.",
+                ],
+                "notes": (
+                    "<p>A simple electric circuit needs a source of electrical "
+                    "energy, conducting wires and a load such as a lamp. A switch "
+                    "opens or closes the path. A complete closed circuit allows "
+                    "current to flow; a gap stops it.</p><p>Technical drawings "
+                    "communicate shape and size. Use a ruler, label dimensions "
+                    "clearly and distinguish visible object lines from construction "
+                    "lines.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> If a lamp does not light, "
+                    "trace the circuit from one battery terminal through the wires "
+                    "and lamp to the other terminal. An open switch or loose "
+                    "connection breaks the complete path.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "What happens when a switch opens a simple circuit?",
+                        ("The path is broken and the lamp goes off.", "The battery becomes larger.", "Current increases without limit.", "The wires become insulators."),
+                        "A",
+                        "An open switch creates a gap in the conducting path, so current cannot complete the circuit and the lamp goes off.",
+                    ),
+                    _curriculum_question(
+                        "Which component supplies energy in a simple battery circuit?",
+                        ("Cell or battery.", "Switch.", "Connecting wire.", "Lamp."),
+                        "A",
+                        "The cell or battery is the source of electrical energy. The switch controls the path, the wires conduct, and the lamp is the load.",
+                    ),
+                    _curriculum_question(
+                        "What is the main purpose of a dimension line on a technical drawing?",
+                        ("Show a measured size.", "Shade the object.", "Indicate the drawing's colour.", "Replace the outline."),
+                        "A",
+                        "A dimension line, with a value and suitable end marks, communicates a measured size of the object.",
+                    ),
+                ],
+            },
+        ],
+    },
+    {
+        "title": "Grade 9 KJSEA Comprehensive Revision Pack",
+        "aliases": ["Senior School Integrated Science"],
+        "curriculum": "Kenya CBC",
+        "level": "Grade 9 · KJSEA Readiness",
+        "subject": "KJSEA Comprehensive Revision",
+        "price_usd": 16,
+        "price_kes": 2000,
+        "lessons": [
+            {
+                "title": "KJSEA Mathematics Readiness",
+                "objectives": [
+                    "Apply number, ratio and percentage skills in multi-step problems.",
+                    "Show a clear method and check the reasonableness of an answer.",
+                ],
+                "notes": (
+                    "<p>This readiness strand combines number fluency with "
+                    "problem-solving. Read the full context, identify the operation "
+                    "needed, write down intermediate steps and estimate before "
+                    "calculating. For a percentage change, find the change first "
+                    "and compare it with the original amount.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> A bag costs KSh 1,200 and "
+                    "is discounted by 15%. The discount is 0.15 × 1,200 = 180. "
+                    "The sale price is 1,200 − 180 = KSh 1,020.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "A KSh 1,200 bag is discounted by 15%. What is the sale price?",
+                        ("KSh 180", "KSh 1,020", "KSh 1,085", "KSh 1,380"),
+                        "B",
+                        "The discount is 15% × 1,200 = KSh 180. Subtract it from the original price: 1,200 − 180 = KSh 1,020.",
+                    ),
+                    _curriculum_question(
+                        "Simplify the ratio 24:36.",
+                        ("2:3", "3:2", "4:9", "12:18"),
+                        "A",
+                        "The highest common factor is 12. Divide both terms by 12: 24:36 = 2:3.",
+                    ),
+                    _curriculum_question(
+                        "A learner scores 42 marks out of 60. What percentage is this?",
+                        ("60%", "65%", "70%", "75%"),
+                        "C",
+                        "Compute 42 ÷ 60 × 100 = 70%. As a check, 70% of 60 is 42.",
+                    ),
+                    _curriculum_question(
+                        "What is 3/5 of 45?",
+                        ("15", "24", "27", "30"),
+                        "C",
+                        "One fifth of 45 is 45 ÷ 5 = 9. Multiply by 3: 3 × 9 = 27.",
+                    ),
+                ],
+            },
+            {
+                "title": "KJSEA English Comprehension",
+                "objectives": [
+                    "Infer meaning from a passage and select precise textual evidence.",
+                    "Identify the main idea and vocabulary in context.",
+                ],
+                "notes": (
+                    "<p>For comprehension, distinguish facts stated directly from "
+                    "ideas you infer. Use a short quotation to support an inference "
+                    "and explain the link. Context clues help reveal vocabulary "
+                    "meaning; the main idea is broader than one interesting detail.</p>"
+                    "<blockquote>Before sunrise, Asha checked the water tank, closed "
+                    "the tap firmly and marked the level in her notebook. The "
+                    "village had received little rain for weeks.</blockquote>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> Asha is careful about "
+                    "conserving water. The evidence is that she closes the tap "
+                    "firmly and records the tank level, actions that help monitor "
+                    "limited water.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "What can you infer about Asha from her actions?",
+                        ("She is monitoring and conserving water.", "She is preparing to paint the tank.", "She has forgotten where the tap is.", "She expects heavy rain that morning."),
+                        "A",
+                        "Checking the tank, closing the tap and recording the level are purposeful actions to monitor and conserve water, especially after little rain.",
+                    ),
+                    _curriculum_question(
+                        "Which detail best supports the inference that water is scarce?",
+                        ("Before sunrise.", "The village had received little rain for weeks.", "Her notebook was marked.", "Asha checked the tank."),
+                        "B",
+                        "The passage directly says the village had received little rain for weeks. This is the clearest evidence of water scarcity.",
+                    ),
+                    _curriculum_question(
+                        "In this passage, what does 'firmly' suggest about how Asha closes the tap?",
+                        ("Securely, so it does not drip.", "Carelessly, without looking.", "Very slowly because it is broken.", "Only after the tank is empty."),
+                        "A",
+                        "The context is water conservation. Closing the tap securely prevents waste, which best fits the word firmly here.",
+                    ),
+                ],
+            },
+            {
+                "title": "KJSEA Integrated Science Readiness",
+                "objectives": [
+                    "Explain a simple ecosystem relationship and a basic body process.",
+                    "Use scientific evidence and safety practices in practical work.",
+                ],
+                "notes": (
+                    "<p>Integrated Science connects living systems, materials, "
+                    "energy and the environment. In a food chain, arrows show the "
+                    "direction energy moves. A fair investigation changes one "
+                    "factor at a time, measures results consistently and follows "
+                    "safety guidance.</p><p>For health topics, explain the role of "
+                    "organs or nutrients accurately and avoid unsupported claims.</p>"
+                ),
+                "examples": (
+                    "<p><strong>Worked example:</strong> In maize → mouse → owl, "
+                    "maize is the producer. The mouse receives energy by eating "
+                    "the maize, and the owl receives energy by eating the mouse.</p>"
+                ),
+                "questions": [
+                    _curriculum_question(
+                        "In maize → mouse → owl, what does the arrow show?",
+                        ("The direction of energy transfer.", "The largest organism.", "The direction of animal movement only.", "The age of each organism."),
+                        "A",
+                        "Food-chain arrows point from the food to the organism that eats it, showing the direction energy is transferred.",
+                    ),
+                    _curriculum_question(
+                        "Which change makes an investigation fair when testing how light affects plant growth?",
+                        ("Change only the amount of light and keep other conditions similar.", "Use a different plant species for every light level.", "Change light, water and soil at once.", "Measure each plant at a different time."),
+                        "A",
+                        "A fair test changes the independent variable (light) while keeping other conditions controlled so results can be compared.",
+                    ),
+                    _curriculum_question(
+                        "Why should safety instructions be followed during a practical?",
+                        ("To reduce the risk of harm and use equipment correctly.", "To make results fit a prediction.", "To avoid recording observations.", "To make every experiment take longer."),
+                        "A",
+                        "Safety guidance reduces risk to learners and helps ensure equipment and materials are handled appropriately.",
+                    ),
+                ],
+            },
+        ],
+    },
+]
+
+
+SEEDED_TUTORS = [
+    {
+        "name": "David Tutor",
+        "bio": "Cambridge mathematics and science teacher who builds confidence through clear explanations and patient, structured practice.",
+        "tsc": "TSC profile: ER-TSC-1042",
+        "cambridge": "Cambridge Lower Secondary teaching certificate",
+        "curriculum": "Cambridge International",
+        "subjects": ["Mathematics", "Combined Science"],
+        "usd": 25,
+        "kes": 3200,
+        "timezone": "Africa/Nairobi",
+        "availability": "Mon–Thu · 16:00–19:00 EAT",
+        "rating": 4.9,
+        "reviews": 38,
+    },
+    {
+        "name": "Njeri Mwangi",
+        "bio": "Kenya CBC educator making English and mathematics accessible with practical examples linked to everyday life.",
+        "tsc": "TSC profile: ER-TSC-2086",
+        "cambridge": "Cambridge Primary English workshop",
+        "curriculum": "Kenya CBC",
+        "subjects": ["English", "Mathematics"],
+        "usd": 20,
+        "kes": 2600,
+        "timezone": "Europe/London",
+        "availability": "Tue–Sat · 17:00–20:00 GMT/BST",
+        "rating": 4.8,
+        "reviews": 31,
+    },
+    {
+        "name": "Peter Otieno",
+        "bio": "Experienced integrated science tutor who helps learners connect classroom concepts to the world around them.",
+        "tsc": "TSC profile: ER-TSC-3175",
+        "cambridge": "Cambridge International science training",
+        "curriculum": "Both",
+        "subjects": ["Integrated Science", "Biology"],
+        "usd": 28,
+        "kes": 3600,
+        "timezone": "America/New_York",
+        "availability": "Mon–Fri · 16:00–19:00 EST",
+        "rating": 4.9,
+        "reviews": 26,
+    },
+    {
+        "name": "Faith Wambui",
+        "bio": "Junior School mathematics and pre-technical studies coach focused on problem-solving, design and steady progress.",
+        "tsc": "TSC profile: ER-TSC-4251",
+        "cambridge": "Cambridge Lower Secondary mathematics training",
+        "curriculum": "Both",
+        "subjects": ["Mathematics", "Pre-Technical Studies"],
+        "usd": 22,
+        "kes": 2850,
+        "timezone": "Asia/Dubai",
+        "availability": "Sun–Thu · 16:00–19:00 GST",
+        "rating": 4.7,
+        "reviews": 19,
+    },
+]
+
+
+def seed_curriculum_data():
+    """Idempotently fill missing curriculum courses, lessons, questions and tutors."""
+    if db.engine.dialect.name == "postgresql":
+        db.session.execute(text("SELECT pg_advisory_xact_lock(734829105)"))
+    for spec in CURRICULUM_COURSES:
+        course = Course.query.filter_by(
+            title=spec["title"], curriculum=spec["curriculum"]
+        ).first()
+        if course is None:
+            for alias in spec["aliases"]:
+                course = Course.query.filter_by(
+                    title=alias, curriculum=spec["curriculum"]
+                ).first()
+                if course:
+                    course.title = spec["title"]
+                    break
+        if course is None:
+            course = Course(
+                title=spec["title"],
+                curriculum=spec["curriculum"],
+                level=spec["level"],
+                subject=spec["subject"],
+                price_usd=spec["price_usd"],
+                price_kes=spec["price_kes"],
+                is_published=True,
+            )
+            db.session.add(course)
+            db.session.flush()
+        course.level = spec["level"]
+        course.subject = spec["subject"]
+        course.price_usd = spec["price_usd"]
+        course.price_kes = spec["price_kes"]
+        course.is_published = True
+
+        for index, lesson_spec in enumerate(spec["lessons"], start=1):
+            lesson_obj = Lesson.query.filter_by(
+                course_id=course.id, title=lesson_spec["title"]
+            ).first()
+            if lesson_obj is None:
+                # Upgrade the old one-lesson starter record in place.
+                starter = Lesson.query.filter_by(
+                    course_id=course.id, order_index=index
+                ).first()
+                if starter and (
+                    starter.title.startswith("Getting started with ")
+                    or starter.title == "Understanding fractions"
+                ):
+                    lesson_obj = starter
+                    lesson_obj.title = lesson_spec["title"]
+                else:
+                    lesson_obj = Lesson(course_id=course.id, title=lesson_spec["title"])
+                    db.session.add(lesson_obj)
+                    db.session.flush()
+            lesson_obj.order_index = index
+            lesson_obj.objectives_json = list(lesson_spec["objectives"])
+            lesson_obj.notes_html = lesson_spec["notes"]
+            lesson_obj.examples_html = lesson_spec["examples"]
+            lesson_obj.pdf_url = f"/course/{course.id}/lesson/{lesson_obj.id}/resources.pdf"
+            lesson_obj.pdf_filename = secure_filename(
+                f"elite-revision-{course.id}-{lesson_obj.title}.pdf"
+            )
+
+            for question_spec in lesson_spec["questions"]:
+                question = QuizQuestion.query.filter_by(
+                    course_id=course.id,
+                    question_text=question_spec["text"],
+                ).first()
+                options = question_spec["options"]
+                if question is None:
+                    question = QuizQuestion(
+                        course_id=course.id,
+                        lesson_id=lesson_obj.id,
+                        question_text=question_spec["text"],
+                        option_a=options[0],
+                        option_b=options[1],
+                        option_c=options[2],
+                        option_d=options[3],
+                        correct_option=question_spec["correct"],
+                        explanation=question_spec["explanation"],
+                    )
+                    db.session.add(question)
+                else:
+                    question.lesson_id = lesson_obj.id
+                    question.option_a, question.option_b = options[:2]
+                    question.option_c, question.option_d = options[2:]
+                    question.correct_option = question_spec["correct"]
+                    question.explanation = question_spec["explanation"]
+
+    db.session.flush()
+    for tutor_spec in SEEDED_TUTORS:
+        tutor = Tutor.query.filter_by(full_name=tutor_spec["name"]).first()
+        if tutor is None:
+            associated_user = User.query.filter_by(
+                full_name=tutor_spec["name"], role="tutor"
+            ).first()
+            tutor = Tutor(
+                user_id=associated_user.id if associated_user else None,
+                full_name=tutor_spec["name"],
+                bio=tutor_spec["bio"],
+                tsc_credentials=tutor_spec["tsc"],
+                cambridge_credentials=tutor_spec["cambridge"],
+                verified=True,
+                curriculum=tutor_spec["curriculum"],
+                subjects=tutor_spec["subjects"],
+                hourly_rate_usd=tutor_spec["usd"],
+                hourly_rate_kes=tutor_spec["kes"],
+                timezone=tutor_spec["timezone"],
+                rating=tutor_spec["rating"],
+                review_count=tutor_spec["reviews"],
+                availability_summary=tutor_spec["availability"],
+                meeting_platform="Jitsi",
+                is_available=True,
+            )
+            db.session.add(tutor)
+        else:
+            tutor.tsc_credentials = tutor.tsc_credentials or tutor_spec["tsc"]
+            tutor.cambridge_credentials = (
+                tutor.cambridge_credentials or tutor_spec["cambridge"]
+            )
+            tutor.rating = tutor.rating or tutor_spec["rating"]
+            tutor.review_count = tutor.review_count or tutor_spec["reviews"]
+            tutor.availability_summary = (
+                tutor.availability_summary or tutor_spec["availability"]
+            )
+            if tutor.user_id is None:
+                associated_user = User.query.filter_by(
+                    full_name=tutor_spec["name"], role="tutor"
+                ).first()
+                if associated_user:
+                    tutor.user_id = associated_user.id
+
     db.session.commit()
+
+
+def seed_catalog_courses():
+    """Backward-compatible entry point for callers that used the catalog seeder."""
+    seed_curriculum_data()
 
 
 def seed_demo_data():
@@ -1761,130 +2839,21 @@ def seed_demo_data():
     student.study_streak_days = 6
     if not student.student_link_code:
         student.student_link_code = secrets.token_urlsafe(24)
-    courses_data = [
-        ("Fractions", "Cambridge International", "Key Stage 2", "Mathematics", 12, 1500),
-        ("English Language", "Cambridge International", "Stage 6", "English", 12, 1500),
-        ("Forces and Materials", "Cambridge International", "Key Stage 3", "Science", 15, 1850),
-        ("Numbers and Operations", "Kenya CBC", "Grade 6", "Mathematics", 10, 1250),
-        ("Living Things", "Kenya CBC", "Grade 6", "Science", 10, 1250),
-    ]
-    math_questions = [
-        ("What is 1/2 + 1/4?", "2/6", "3/4", "1/6", "1/8", "B", "Use a common denominator of 4: 2/4 + 1/4 = 3/4."),
-        ("Which fraction is equivalent to 2/3?", "4/6", "3/5", "2/6", "5/6", "A", "Multiply the numerator and denominator by 2."),
-        ("What is 3/4 of 20?", "12", "15", "16", "18", "B", "One quarter of 20 is 5, so three quarters is 15."),
-        ("Simplify 6/8.", "2/3", "3/4", "4/5", "1/2", "B", "Divide numerator and denominator by 2."),
-        ("Which is the greatest fraction?", "1/3", "3/8", "1/2", "2/5", "C", "With a common denominator of 120, 1/2 is 60/120."),
-        ("What is 2/5 + 1/5?", "3/10", "3/5", "2/10", "1/5", "B", "The denominators match, so add the numerators."),
-        ("Write 0.25 as a fraction in simplest form.", "1/2", "1/4", "2/5", "1/5", "B", "0.25 is 25/100, which simplifies to 1/4."),
-        ("What is 5/6 - 1/3?", "4/3", "1/2", "2/3", "1/3", "B", "Rewrite 1/3 as 2/6, then subtract."),
-        ("Which fraction is closest to 1?", "3/4", "5/6", "2/3", "1/2", "B", "5/6 is only 1/6 away from 1."),
-        ("A pizza has 8 equal slices. What fraction is 3 slices?", "3/8", "5/8", "3/5", "8/3", "A", "Three of eight equal pieces is 3/8."),
-    ]
-    science_questions = [
-        ("Which force pulls objects toward Earth?", "Friction", "Gravity", "Magnetism", "Tension", "B", "Gravity attracts objects with mass toward one another."),
-        ("Which material is a good electrical conductor?", "Rubber", "Glass", "Copper", "Wood", "C", "Copper allows electric charge to flow easily."),
-        ("What is the unit of force?", "Joule", "Newton", "Watt", "Metre", "B", "Force is measured in newtons (N)."),
-    ]
-    english_questions = [
-        ("Which word is a synonym for 'observe'?", "Notice", "Forget", "Hide", "Divide", "A", "'Notice' means to see or become aware of something."),
-        ("What is the main purpose of a topic sentence?", "Introduce the paragraph's main idea", "End a story", "List every detail", "Ask a question", "A", "A topic sentence introduces the central idea of a paragraph."),
-        ("Which punctuation mark ends a direct question?", "Comma", "Full stop", "Question mark", "Colon", "C", "A direct question ends with a question mark."),
-        ("Choose the correctly spelled word.", "Neccessary", "Necessary", "Necesary", "Necassary", "B", "Necessary is spelled with one c and two s characters."),
-        ("What is the past tense of 'write'?", "Writed", "Written", "Wrote", "Writing", "C", "The simple past tense of write is wrote."),
-    ]
-    for title, curriculum, level, subject, usd, kes in courses_data:
-        course = Course.query.filter_by(title=title, curriculum=curriculum).first()
-        if course is None:
-            course = Course(
-                title=title, curriculum=curriculum, level=level, subject=subject,
-                price_usd=usd, price_kes=kes, is_published=True,
-            )
-            db.session.add(course)
-            db.session.flush()
-        if not course.lessons:
-            lesson_title = "Understanding fractions" if title == "Fractions" else f"Getting started with {subject.lower()}"
-            lesson_obj = Lesson(
-                course_id=course.id, title=lesson_title, order_index=1,
-                objectives_json=[
-                    "Recognise and represent key ideas using clear examples",
-                    "Apply what you learn to a real-world problem",
-                    "Explain your thinking using correct subject vocabulary",
-                ],
-                notes_html=(
-                    "<p>A <strong>fraction</strong> represents equal parts of a whole. "
-                    "The numerator tells us how many parts we have; the denominator "
-                    "tells us how many equal parts make the whole.</p>"
-                    "<p>Equivalent fractions name the same amount. Multiply or divide "
-                    "both the numerator and denominator by the same non-zero number.</p>"
-                    if subject == "Mathematics" else
-                    "<p>Science helps us explain the world through careful observation, "
-                    "questions and evidence. Record what you notice and look for patterns.</p>"
-                ),
-                examples_html=(
-                    "<p><strong>Worked example:</strong> Identify what you know, choose a method, "
-                    "and explain how your answer follows from the evidence.</p>"
-                    if subject == "English" else
-                    "<p><strong>Example:</strong> To add 1/2 and 1/4, rewrite 1/2 as "
-                    "2/4. Then 2/4 + 1/4 = <strong>3/4</strong>.</p>"
-                    if subject == "Mathematics" else
-                    "<p><strong>Example:</strong> A toy car slows on a rough surface "
-                    "because friction opposes its motion.</p>"
-                ),
-                pdf_url=None,
-            )
-            db.session.add(lesson_obj)
-            db.session.flush()
-            lesson_obj.pdf_url = (
-                f"/course/{course.id}/lesson/{lesson_obj.id}/resources.pdf"
-            )
-            questions_data = (
-                math_questions if title == "Fractions" else
-                english_questions if subject == "English" else
-                science_questions if subject == "Science" else
-                math_questions[:5]
-            )
-            for qtext, a, b, c, d, correct, explanation in questions_data:
-                db.session.add(QuizQuestion(
-                    course_id=course.id, lesson_id=lesson_obj.id,
-                    question_text=qtext, option_a=a, option_b=b, option_c=c,
-                    option_d=d, correct_option=correct, explanation=explanation,
-                ))
-    for course_title in ("Fractions", "English Language"):
-        course = Course.query.filter_by(title=course_title).first()
-        if course and course not in student.enrolled_courses:
+    seed_curriculum_data()
+    math_course = Course.query.filter_by(
+        title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+    ).one()
+    english_course = Course.query.filter_by(
+        title="Stage 6 English: Comprehension & Reading Skills"
+    ).one()
+    for course in (math_course, english_course):
+        if course not in student.enrolled_courses:
             student.enrolled_courses.append(course)
     if not Subscription.query.filter_by(student_id=student.id).first():
         db.session.add(Subscription(
             student_id=student.id, status="active",
             plan_name="Basic plan",
             renews_at=datetime.now(timezone.utc) + timedelta(days=24),
-        ))
-    if not Tutor.query.filter_by(user_id=tutor.id).first():
-        db.session.add(Tutor(
-            user_id=tutor.id,
-            full_name=tutor.full_name,
-            bio="Verified Cambridge teacher helping learners build confidence in mathematics and science.",
-            verified=True,
-            curriculum="Cambridge International",
-            subjects=["Mathematics", "Science"],
-            hourly_rate_usd=25,
-            hourly_rate_kes=3200,
-            timezone="Africa/Nairobi",
-            meeting_platform="Jitsi",
-            is_available=True,
-        ))
-    if not Tutor.query.filter_by(full_name="Njeri Mwangi").first():
-        db.session.add(Tutor(
-            full_name="Njeri Mwangi",
-            bio="Kenya CBC specialist who makes English and mathematics click for every learner.",
-            verified=True,
-            curriculum="Kenya CBC",
-            subjects=["English", "Mathematics"],
-            hourly_rate_usd=20,
-            hourly_rate_kes=2600,
-            timezone="Africa/Nairobi",
-            meeting_platform="Jitsi",
-            is_available=True,
         ))
     if not TutorSlot.query.filter_by(tutor_id=tutor.id).first():
         slot = TutorSlot(
@@ -1899,16 +2868,16 @@ def seed_demo_data():
             subject=slot.subject, scheduled_utc=slot.scheduled_utc,
             meeting_link=slot.meeting_link, status="upcoming",
         ))
-    fractions = Course.query.filter_by(title="Fractions").first()
-    if fractions and fractions.lessons and not ExamAttempt.query.filter_by(
-        student_id=student.id, lesson_id=fractions.lessons[0].id
+    first_math_lesson = math_course.lessons[0]
+    if not ExamAttempt.query.filter_by(
+        student_id=student.id, lesson_id=first_math_lesson.id
     ).first():
         db.session.add(ExamAttempt(
             student_id=student.id,
-            course_id=fractions.id,
-            lesson_id=fractions.lessons[0].id,
+            course_id=math_course.id,
+            lesson_id=first_math_lesson.id,
             score_percent=40,
-            total_questions=5,
+            total_questions=10,
         ))
     db.session.commit()
 
