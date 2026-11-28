@@ -2,15 +2,26 @@ from io import BytesIO
 
 import pytest
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app import (
+    AssignmentSubmission,
     Course,
     ExamAttempt,
+    GroupTuitionBooking,
     Lesson,
+    ResourceItem,
+    ResourceUsage,
     QuizQuestion,
     PaymentSubmission,
+    School,
+    SchoolAssignment,
+    SchoolClass,
+    SchoolPayment,
     Subscription,
     Tutor,
+    TutorGroupSession,
+    TutorPayout,
     TuitionBooking,
     User,
     create_app,
@@ -63,12 +74,20 @@ def test_homepage_dashboard_preview_and_single_navigation(client):
     assert b"photo-1522202176988-66273c2fd55f" in response.data
     assert b"6-Day Study Streak" in response.data
     assert b"preview-feature-chips" in response.data
+    assert b"Start Revising Free" in response.data
+    assert b"$12 USD" not in response.data
+    assert b"Paybill" not in response.data
     assert response.data.count(b'loading="lazy"') >= 8
     assert b'width="900" height="600"' in response.data
     assert b'width="600" height="360"' in response.data
     assert response.data.count(b'<nav class="main-nav">') == 1
     assert b"Learner login" in response.data
     assert b"Parent login" in response.data
+    dashboard = login(client)
+    assert dashboard.status_code == 200
+    assert b"Start Revising Free" in dashboard.data
+    assert b"$12 USD" not in dashboard.data
+    assert b"KES 1500" not in dashboard.data
 
     skin = client.get("/static/dashboard-skin.css")
     assert skin.status_code == 200
@@ -100,6 +119,7 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
             assert len(courses) == 6
             assert User.query.count() == 0
             assert all(course.is_published and 3 <= len(course.lessons) <= 4 for course in courses)
+            assert all(course.academic_band for course in courses)
             assert all(len(course.questions) >= 10 for course in courses)
             assert all(
                 lesson.objectives_json and len(lesson.notes_html) > 160
@@ -129,12 +149,12 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
             ]
             before_counts = (
                 Course.query.count(), Lesson.query.count(), QuizQuestion.query.count(),
-                Tutor.query.filter_by(verified=True).count(),
+                Tutor.query.filter_by(verified=True).count(), ResourceItem.query.count(),
             )
             seed_curriculum_data()
             after_counts = (
                 Course.query.count(), Lesson.query.count(), QuizQuestion.query.count(),
-                Tutor.query.filter_by(verified=True).count(),
+                Tutor.query.filter_by(verified=True).count(), ResourceItem.query.count(),
             )
             assert after_counts == before_counts
         assert response.data.count(b'class="visual-image course-cover-image"') == 6
@@ -778,3 +798,409 @@ def test_mpesa_submission_requires_admin_approval_to_activate_plan(client):
     client.get("/logout")
     login(client)
     assert b"Diaspora Tuition Plan" in client.get("/dashboard").data
+
+
+def test_resource_library_free_previews_practice_and_upgrade_gates(client):
+    response = client.get("/resources?curriculum=Cambridge%20International")
+    assert response.status_code == 200
+    assert b"Start revising free." in response.data
+    assert b"Free Mathematics starter notes" in response.data
+    assert b"Original Mathematics past-paper preview" in response.data
+
+    with client.application.app_context():
+        drill = ResourceItem.query.filter_by(
+            curriculum="Cambridge International",
+            level="Primary (Stages 1–6)",
+            subject="Mathematics",
+            resource_type="topical_test",
+        ).first()
+        locked_pack = ResourceItem.query.filter_by(
+            curriculum="Cambridge International",
+            level="Primary (Stages 1–6)",
+            subject="Mathematics",
+            is_free=False,
+        ).first()
+        paper_preview = ResourceItem.query.filter_by(
+            curriculum="Cambridge International",
+            level="Primary (Stages 1–6)",
+            subject="Mathematics",
+            resource_type="past_paper",
+            is_free=True,
+        ).first()
+        assert drill and drill.practice_json["correct"] == "A"
+        drill_id, locked_id, paper_id = drill.id, locked_pack.id, paper_preview.id
+
+    detail = client.get(f"/resources/{drill_id}")
+    assert detail.status_code == 200
+    assert b"Which fraction is greater" in detail.data
+    answer = client.post(
+        f"/resources/{drill_id}/practice", data={"answer": "A"}, follow_redirects=True
+    )
+    assert answer.status_code == 200
+    assert b"Correct" in answer.data
+    pdf_response = client.get(f"/resources/{paper_id}/download")
+    assert pdf_response.status_code == 200
+    assert pdf_response.mimetype == "application/pdf"
+    assert pdf_response.data.startswith(b"%PDF-1.4")
+    client.post("/logout")
+    login(client)
+    completion = client.post(
+        f"/resources/{drill_id}/complete", follow_redirects=True
+    )
+    assert completion.status_code == 200
+    with client.application.app_context():
+        assert ResourceUsage.query.filter_by(resource_id=drill_id).count() == 1
+
+    client.post("/logout")
+    locked = client.get(f"/resources/{locked_id}")
+    assert locked.status_code == 200
+    assert b"Preview first. Unlock when you\xe2\x80\x99re ready." in locked.data
+    assert b"Complete original practice papers" not in locked.data
+    download = client.get(f"/resources/{locked_id}/download")
+    assert download.status_code == 302
+    assert "/pricing" in download.location
+
+
+def test_resource_school_pricing_and_workspace_pages_render(client):
+    for path in (
+        "/", "/cambridge", "/cbc", "/courses", "/exams", "/tutors",
+        "/resources", "/pricing", "/schools",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert response.data.count(b'<nav class="main-nav">') == 1, path
+    login(client)
+    dashboard = client.get("/dashboard")
+    assert dashboard.status_code == 200
+    assert b"Start Revising Free" in dashboard.data
+    assert b"$12 USD" not in dashboard.data
+    client.get("/logout")
+    login(client, "tutor@eliterevision.test")
+    assert client.get("/tutor/studio").status_code == 200
+    client.get("/logout")
+    login(client, "admin@eliterevision.test")
+    assert client.get("/admin/approvals").status_code == 200
+
+
+def test_verified_tutor_can_publish_sanitized_material_and_embed_video(client):
+    login(client, "tutor@eliterevision.test")
+    response = client.get("/tutor/studio")
+    assert response.status_code == 200
+    assert b"Tutor & content creator studio" in response.data
+    response = client.post("/tutor/studio", data={
+        "action": "publish",
+        "title": "Stage 6 inference notes",
+        "resource_type": "study_notes",
+        "curriculum": "Cambridge International",
+        "level": "Stage 6",
+        "subject": "English",
+        "description": "Original reading strategy notes",
+        "notes_html": "<script>alert(1)</script><p>Use a clue from the passage.</p>",
+        "worked_example": "<p>Example: infer mood from actions.</p>",
+        "is_free": "on",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        material = ResourceItem.query.filter_by(
+            title="Stage 6 inference notes"
+        ).one()
+        material_id = material.id
+        assert material.author_id == User.query.filter_by(
+            email="tutor@eliterevision.test"
+        ).one().id
+        assert material.is_free and "<script>" not in material.content_html
+    public = client.get(f"/resources/{material_id}")
+    assert public.status_code == 200
+    assert b"Use a clue from the passage" in public.data
+
+    response = client.post("/tutor/studio", data={
+        "title": "Stage 6 classroom video",
+        "resource_type": "video_tutorial",
+        "curriculum": "Cambridge International",
+        "level": "Stage 6",
+        "subject": "English",
+        "video_url": "https://youtu.be/abcDEF12345",
+        "video_context": "A short guided comprehension lesson.",
+        "is_free": "on",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        video = ResourceItem.query.filter_by(title="Stage 6 classroom video").one()
+        assert video.video_url == "https://www.youtube-nocookie.com/embed/abcDEF12345"
+
+    response = client.post("/tutor/studio", data={
+        "title": "Stage 6 inference drill",
+        "resource_type": "topical_test",
+        "curriculum": "Cambridge International",
+        "level": "Stage 6",
+        "subject": "English",
+        "question_text": "Which clue supports an inference?",
+        "option_a": "A character returns a lost wallet",
+        "option_b": "The page is numbered 4",
+        "option_c": "The story has a title",
+        "option_d": "The paragraph is short",
+        "correct_option": "A",
+        "explanation": "The action is evidence about the character.",
+        "is_free": "on",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        drill = ResourceItem.query.filter_by(title="Stage 6 inference drill").one()
+        drill_id = drill.id
+        assert drill.practice_json["correct"] == "A"
+    response = client.post(
+        f"/resources/{drill_id}/practice", data={"answer": "A"}, follow_redirects=True
+    )
+    assert b"Correct" in response.data
+
+    response = client.post(
+        "/tutor/studio",
+        data={
+            "title": "Stage 6 printable practice paper",
+            "resource_type": "past_paper",
+            "curriculum": "Cambridge International",
+            "level": "Stage 6",
+            "subject": "English",
+            "pdf_file": (BytesIO(b"%PDF-1.4\noriginal revision sheet"), "practice.pdf"),
+            "past_paper_notes": "<p>Includes original questions and marking notes.</p>",
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with client.application.app_context():
+        pdf_resource = ResourceItem.query.filter_by(
+            title="Stage 6 printable practice paper"
+        ).one()
+        assert pdf_resource.pdf_data.startswith(b"%PDF-1.4")
+        pdf_resource_id = pdf_resource.id
+    pdf_response = client.get(f"/resources/{pdf_resource_id}/download")
+    assert pdf_response.status_code == 200
+    assert pdf_response.mimetype == "application/pdf"
+    assert pdf_response.data.startswith(b"%PDF-1.4")
+
+    response = client.post("/tutor/studio", data={
+        "title": "Unsafe video",
+        "resource_type": "video_tutorial",
+        "curriculum": "Cambridge International",
+        "level": "Stage 6",
+        "subject": "English",
+        "video_url": "https://evil.example/track",
+    }, follow_redirects=True)
+    assert b"Use a direct YouTube, Vimeo, or HTTPS MP4 video link." in response.data
+
+
+def test_tutor_can_schedule_and_complete_group_tuition(client):
+    tutor_timezone = ZoneInfo("Africa/Nairobi")
+    group_start = (datetime.now(tutor_timezone) + timedelta(days=2)).replace(
+        minute=0, second=0, microsecond=0
+    )
+    login(client, "tutor@eliterevision.test")
+    response = client.post("/tutor/studio", data={
+        "action": "create_group",
+        "group_subject": "Mathematics",
+        "scheduled_local": group_start.strftime("%Y-%m-%dT%H:%M"),
+        "duration_minutes": "60",
+        "capacity": "2",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        group = TutorGroupSession.query.one()
+        group_id = group.id
+        assert group.status == "open"
+        assert group.capacity == 2
+        assert group.meeting_link.startswith("https://meet.jit.si/EliteRevision-Group-")
+
+    client.get("/logout")
+    response = client.get("/tutors")
+    assert response.status_code == 200
+    assert b"Small-group revision" in response.data
+    assert b"2 places left" in response.data
+    login(client)
+    response = client.post(
+        f"/tutors/group/{group_id}/book",
+        data={"student_timezone": "America/New_York"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"Your place in Mathematics group tuition is confirmed" in response.data
+    with client.application.app_context():
+        booking = GroupTuitionBooking.query.one()
+        assert booking.status == "confirmed"
+        assert booking.student_timezone == "America/New_York"
+
+    client.get("/logout")
+    login(client, "tutor@eliterevision.test")
+    response = client.post(
+        f"/tutor/studio/groups/{group_id}/complete", follow_redirects=True
+    )
+    assert response.status_code == 200
+    assert b"Group tuition attendance and earnings added" in response.data
+    with client.application.app_context():
+        assert GroupTuitionBooking.query.one().status == "completed"
+        assert TutorGroupSession.query.one().status == "completed"
+
+
+def test_school_onboarding_payment_and_tenant_scoped_assessments(client):
+    response = client.post("/schools", data={
+        "action": "create",
+        "school_name": "North Star Academy",
+        "full_name": "Principal One",
+        "email": "principal.one@example.test",
+        "password": "SecureSchoolPassword",
+        "curriculum_focus": "Both",
+        "country": "Kenya",
+        "subscription_tier": "Starter School",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert b"North Star Academy" in response.data
+    with client.application.app_context():
+        school_one = School.query.filter_by(name="North Star Academy").one()
+        school_one_id = school_one.id
+        school_code = school_one.code
+        assert school_one.is_active and school_one.student_limit == 250
+        principal_one_id = school_one.created_by_id
+        class_one = SchoolClass(
+            school_id=school_one.id,
+            name="Grade 8 East",
+            grade="Grade 8",
+            curriculum="Kenya CBC",
+        )
+        student_one = User(
+            full_name="Learner One",
+            email="learner.one@example.test",
+            role="student",
+        )
+        student_one.set_password("Learn123!")
+        school_two_admin = User(
+            full_name="Principal Two",
+            email="principal.two@example.test",
+            role="school_admin",
+        )
+        school_two_admin.set_password("Learn123!")
+        db.session.add_all([class_one, student_one, school_two_admin])
+        db.session.flush()
+        school_two = School(
+            name="South Star Academy",
+            code="SOUTHSTAR2",
+            curriculum_focus="Kenya CBC",
+            created_by_id=school_two_admin.id,
+            is_active=True,
+        )
+        db.session.add(school_two)
+        db.session.flush()
+        school_two_admin.school_id = school_two.id
+        student_two = User(
+            full_name="Learner Two",
+            email="learner.two@example.test",
+            role="student",
+            school_id=school_two.id,
+            class_stream="Grade 8 East",
+        )
+        student_two.set_password("Learn123!")
+        db.session.add(student_two)
+        db.session.commit()
+        student_one.parent_id = User.query.filter_by(
+            email="parent@eliterevision.test"
+        ).one().id
+        db.session.commit()
+        school_two_id = school_two.id
+        assignment = SchoolAssignment(
+            school_id=school_one.id,
+            class_id=class_one.id,
+            created_by_id=principal_one_id,
+            title="Fractions check-in",
+            instructions="Choose the correct equivalent fraction.",
+            questions_json=[{
+                "question": "Which fraction is equivalent to 1/2?",
+                "options": ["2/4", "2/3", "3/5", "1/3"],
+                "correct": "A",
+                "explanation": "Multiply numerator and denominator by two.",
+            }],
+        )
+        db.session.add(assignment)
+        db.session.commit()
+        assignment_id = assignment.id
+        student_one_id = student_one.id
+        student_two_id = student_two.id
+
+    response = client.get("/school-admin")
+    assert response.status_code == 200
+    assert b"North Star Academy" in response.data
+    assert b"South Star Academy" not in response.data
+
+    client.get("/logout")
+    login(client, "learner.one@example.test")
+    response = client.post(
+        "/schools/join",
+        data={"school_code": school_code, "class_name": "Grade 8 East"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    response = client.get(f"/school/assignments/{assignment_id}")
+    assert response.status_code == 200
+    response = client.post(
+        f"/school/assignments/{assignment_id}",
+        data={"answer_0": "A"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"100%" in response.data
+    with client.application.app_context():
+        result = AssignmentSubmission.query.filter_by(
+            assignment_id=assignment_id, student_id=student_one_id
+        ).one()
+        assert result.score_percent == 100
+
+    client.get("/logout")
+    login(client, "learner.two@example.test")
+    response = client.get(f"/school/assignments/{assignment_id}")
+    assert response.status_code == 404
+    with client.application.app_context():
+        assert db.session.get(School, school_one_id).id != db.session.get(
+            School, school_two_id
+        ).id
+        assert db.session.get(User, student_two_id).school_id == school_two_id
+    client.get("/logout")
+    login(client, "parent@eliterevision.test")
+    report = client.get(f"/school-report/{student_one_id}")
+    assert report.status_code == 200
+    assert b"TERM PROGRESS REPORT" in report.data
+
+
+def test_school_mpay_request_approval_activates_tier(client):
+    client.post("/logout")
+    response = client.post("/schools", data={
+        "action": "create",
+        "school_name": "Payment Test Academy",
+        "full_name": "Payment Principal",
+        "email": "payment.principal@example.test",
+        "password": "SecureSchoolPassword",
+        "curriculum_focus": "Cambridge International",
+        "country": "Kenya",
+        "subscription_tier": "Starter School",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    response = client.post("/schools", data={
+        "action": "payment",
+        "subscription_tier": "Campus Pro",
+        "method": "M-Pesa",
+        "transaction_code": "PAY123456789",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with client.application.app_context():
+        school = School.query.filter_by(name="Payment Test Academy").one()
+        assert school.is_active
+        payment = SchoolPayment.query.filter_by(school_id=school.id).one()
+        payment_id = payment.id
+    client.get("/logout")
+    login(client, "admin@eliterevision.test")
+    response = client.post(
+        f"/admin/school-payments/{payment_id}/approve", follow_redirects=True
+    )
+    assert response.status_code == 200
+    with client.application.app_context():
+        school = School.query.filter_by(name="Payment Test Academy").one()
+        assert school.is_active
+        assert school.subscription_tier == "Campus Pro"
+        assert school.student_limit == 1500

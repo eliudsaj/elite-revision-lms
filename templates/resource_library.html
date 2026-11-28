@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Free learning library{% endblock %}
+{% block content %}
+<section class="resource-library-page">
+  <header class="directory-hero">
+    <div><span class="eyebrow dark-eyebrow">OPEN LEARNING LIBRARY</span><h1>Start revising free.</h1><p>Explore sample notes, teacher-selected video tutorials, quick drills and original past-paper previews before choosing a plan.</p></div>
+    <div class="timezone-note"><span>✦</span><div><strong>Cambridge & Kenya CBC</strong><small>Primary through senior secondary learning pathways.</small></div></div>
+  </header>
+  <form class="resource-filters" method="get" action="{{ url_for('resource_library') }}">
+    <label>Curriculum<select name="curriculum" data-taxonomy-select="curriculum"><option value="">All curricula</option>{% for name in taxonomy %}<option value="{{ name }}" {{ 'selected' if curriculum == name else '' }}>{{ name }}</option>{% endfor %}</select></label>
+    <label>Grade / stage<select name="level"><option value="">All levels</option>{% for item in levels %}<option value="{{ item }}" {{ 'selected' if level == item else '' }}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Subject<select name="subject"><option value="">All subjects</option>{% for item in subjects %}<option value="{{ item }}" {{ 'selected' if subject == item else '' }}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Resource type<select name="type"><option value="">All formats</option>{% for key, label in resource_types.items() %}<option value="{{ key }}" {{ 'selected' if resource_type == key else '' }}>{{ label }}</option>{% endfor %}</select></label>
+    <button class="button button-green">Find resources</button>
+  </form>
+  <div class="resource-library-heading"><div><span class="eyebrow dark-eyebrow">CURRICULUM-ALIGNED STARTERS</span><h2>Learn something today</h2></div><a class="text-link" href="{{ url_for('examinations') }}">Try a free diagnostic →</a></div>
+  <div class="resource-grid">
+    {% for item in resources %}
+      <article class="resource-card">
+        <div class="resource-card-top"><span class="resource-type-pill type-{{ item.resource_type }}">{{ resource_types[item.resource_type] }}</span><span class="resource-access {{ 'is-free' if item.is_free else 'is-locked' }}">{{ 'Free preview' if item.is_free else 'Full pack' }}</span></div>
+        <span class="resource-meta">{{ item.curriculum }} · {{ item.level }}</span>
+        <h3>{{ item.title }}</h3><p>{{ item.description }}</p>
+        <div class="resource-card-footer"><span>{{ item.subject }}{% if item.completion_count %} · {{ item.completion_count }} completions{% endif %}</span><a class="button button-outline button-small" href="{{ url_for('resource_detail', resource_id=item.id) }}">{{ 'Open free preview' if item.is_free else 'View details' }} →</a></div>
+      </article>
+    {% else %}
+      <div class="empty-state"><h3>No resources match those filters yet.</h3><p>Try another curriculum, grade or subject.</p><a class="button button-outline" href="{{ url_for('resource_library') }}">Clear filters</a></div>
+    {% endfor %}
+  </div>
+  {% if pagination.pages > 1 %}<nav class="resource-pagination" aria-label="Resource library pages">{% if pagination.has_prev %}<a class="button button-outline button-small" href="{{ url_for('resource_library', curriculum=curriculum, level=level, subject=subject, type=resource_type, page=pagination.prev_num) }}">← Previous</a>{% endif %}<span>Page {{ pagination.page }} of {{ pagination.pages }}</span>{% if pagination.has_next %}<a class="button button-outline button-small" href="{{ url_for('resource_library', curriculum=curriculum, level=level, subject=subject, type=resource_type, page=pagination.next_num) }}">Next →</a>{% endif %}</nav>{% endif %}
+  <section class="resource-upgrade-note"><div><span class="eyebrow dark-eyebrow">WHEN YOU’RE READY</span><h2>Need the complete revision pack?</h2><p>Full mock exam banks and printable past-paper bundles are available with Standard and Diaspora plans.</p></div><a class="button button-green" href="{{ url_for('pricing') }}">Explore plans →</a></section>
+</section>
+{% endblock %}

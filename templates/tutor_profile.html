@@ -8,6 +8,8 @@
   <label>Time zone<select name="timezone">{% for zone, label in student_timezones.items() %}<option value="{{ zone }}" {{ 'selected' if tutor.timezone == zone else '' }}>{{ label }}</option>{% endfor %}</select></label>
   <label>Hourly rate (USD)<input type="number" min="0" step="0.01" name="hourly_rate_usd" value="{{ tutor.hourly_rate_usd }}" required></label>
   <label>Hourly rate (KES)<input type="number" min="0" step="1" name="hourly_rate_kes" value="{{ tutor.hourly_rate_kes }}" required></label>
+  <label>Group session rate (USD / learner)<input type="number" min="0" step="0.01" name="group_rate_usd" value="{{ tutor.group_rate_usd }}"></label>
+  <label>Group session rate (KES / learner)<input type="number" min="0" step="1" name="group_rate_kes" value="{{ tutor.group_rate_kes }}"></label>
   <label>Classroom platform<select name="meeting_platform">{% for platform in ['Jitsi','Google Meet','Zoom'] %}<option {{ 'selected' if tutor.meeting_platform == platform else '' }}>{{ platform }}</option>{% endfor %}</select></label>
   <label class="builder-wide">Secure classroom URL (required for Google Meet or Zoom)<input type="url" name="meeting_link" value="{{ tutor.meeting_link or '' }}"></label>
   <label class="builder-wide">Professional biography<textarea name="bio" rows="4">{{ tutor.bio }}</textarea></label>

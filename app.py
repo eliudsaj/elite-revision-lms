@@ -10,9 +10,9 @@ from html import escape, unescape
 from html.parser import HTMLParser
 from io import BytesIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
-from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import (
     LoginManager,
     UserMixin,
@@ -26,9 +26,8 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-from sqlalchemy import UniqueConstraint, inspect as sqlalchemy_inspect, text
+from sqlalchemy import UniqueConstraint, and_, inspect as sqlalchemy_inspect, or_, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import or_
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -50,6 +49,181 @@ PLANS = {
     "standard": {"name": "Standard", "price_usd": 12, "price_kes": 1500},
     "diaspora": {"name": "Diaspora 1-on-1 Tuition", "price_usd": 49, "price_kes": 6200},
 }
+SCHOOL_TIERS = {
+    "Starter School": {"price_usd": 0, "price_kes": 0, "student_limit": 250},
+    "Campus Pro": {"price_usd": 99, "price_kes": 12500, "student_limit": 1500},
+    "Enterprise": {"price_usd": 299, "price_kes": 38000, "student_limit": 10000},
+}
+RESOURCE_TYPES = {
+    "study_notes": "Study notes",
+    "video_tutorial": "Video tutorial",
+    "topical_test": "Topical practice test",
+    "past_paper": "Past paper & marking scheme",
+}
+CURRICULUM_TAXONOMY = {
+    "Cambridge International": {
+        "Primary (Stages 1–6)": [
+            "Mathematics", "English", "Combined Science", "Biology", "Chemistry",
+            "Physics", "ICT", "Business Studies", "Geography",
+        ],
+        "Lower Secondary / Checkpoint (Stages 7–9)": [
+            "Mathematics", "English", "Combined Science", "Biology", "Chemistry",
+            "Physics", "ICT", "Business Studies", "Geography",
+        ],
+        "IGCSE (Grades 10–11)": [
+            "Mathematics", "English", "Combined Science", "Biology", "Chemistry",
+            "Physics", "ICT", "Business Studies", "Geography",
+        ],
+        "AS & A-Level (Grades 12–13)": [
+            "Mathematics", "English", "Biology", "Chemistry", "Physics", "ICT",
+            "Business Studies", "Geography",
+        ],
+    },
+    "Kenya CBC": {
+        "Lower Primary (Grades 1–3)": [
+            "Mathematics", "English", "Kiswahili", "Integrated Science",
+            "Pre-Technical Studies", "Agriculture & Nutrition", "Social Studies",
+            "Computer Science",
+        ],
+        "Upper Primary / KPSEA (Grades 4–6)": [
+            "Mathematics", "English", "Kiswahili", "Integrated Science",
+            "Pre-Technical Studies", "Agriculture & Nutrition", "Social Studies",
+            "Computer Science",
+        ],
+        "Junior School / KJSEA (Grades 7–9)": [
+            "Mathematics", "English", "Kiswahili", "Integrated Science",
+            "Pre-Technical Studies", "Agriculture & Nutrition", "Social Studies",
+            "Computer Science",
+        ],
+        "Senior School (Grades 10–12)": [
+            "Mathematics", "English", "Kiswahili", "Integrated Science",
+            "Pre-Technical Studies", "Agriculture & Nutrition", "Social Studies",
+            "Computer Science", "STEM", "Social Sciences", "Arts & Sports",
+        ],
+    },
+}
+RESOURCE_STARTERS = {
+    "Mathematics": {
+        "notes": "Mathematics develops number sense, patterns, measurement and logical problem-solving. Show each step so another learner can follow the method.",
+        "example": "To compare 3/4 and 5/8, write 3/4 as 6/8. Since 6/8 > 5/8, three quarters is greater.",
+        "question": ("Which fraction is greater: 3/4 or 5/8?", ("3/4", "5/8", "They are equal", "Not enough information"), "A", "Convert 3/4 to 6/8; 6/8 is greater than 5/8."),
+    },
+    "English": {
+        "notes": "Read actively: identify the main idea, notice precise vocabulary and support interpretations with evidence from the text.",
+        "example": "If a character quietly returns a lost wallet, that action is evidence that the character may be honest and considerate.",
+        "question": ("Which is the strongest support for an inference about a character?", ("A relevant action from the passage", "A guess about the ending", "An unrelated detail", "The page number"), "A", "An inference should be based on a relevant clue the writer provides."),
+    },
+    "Kiswahili": {
+        "notes": "Build Kiswahili fluency by reading for meaning, recognising word classes and using agreement markers correctly in a sentence.",
+        "example": "In 'Watoto wanasoma', 'watoto' is the plural subject and 'wanasoma' agrees with the wa- subject marker.",
+        "question": ("Which prefix marks the subject in 'Watoto wanasoma'?", ("wa-", "ki-", "u-", "li-"), "A", "The wa- subject marker agrees with the plural human subject watoto."),
+    },
+    "Combined Science": {
+        "notes": "Use observations and models to explain living systems, materials, forces and energy. Keep a variable fair when planning an investigation.",
+        "example": "A plant kept without light grows pale because it cannot make enough chlorophyll for normal photosynthesis.",
+        "question": ("Which variable should be changed to test how light affects plant growth?", ("Light exposure", "Plant species and water together", "The measuring tool each day", "All conditions at once"), "A", "Change the independent variable, light exposure, while keeping other conditions similar."),
+    },
+    "Integrated Science": {
+        "notes": "Integrated Science connects living things, health, energy and the environment. Explain a claim with observations or a reliable scientific model.",
+        "example": "In grass → grasshopper → frog, the arrows show energy moving from food to the organism that eats it.",
+        "question": ("What do the arrows in a food chain show?", ("Direction of energy transfer", "The age of organisms", "The size of habitats", "The direction of wind"), "A", "Arrows point from the food source to the consumer, showing energy transfer."),
+    },
+    "Biology": {
+        "notes": "Biology studies living organisms and their interactions. Link structure to function and use evidence when explaining a biological process.",
+        "example": "Root hair cells have a large surface area, helping them absorb water and mineral ions from soil.",
+        "question": ("Which cell feature helps a root hair cell absorb water efficiently?", ("Large surface area", "No cell membrane", "No cytoplasm", "A thick wax coating"), "A", "The long projection increases surface area available for absorption."),
+    },
+    "Chemistry": {
+        "notes": "Chemistry explains substances through particles, elements, compounds and reactions. Balance observations with particle models and measured quantities.",
+        "example": "Water is a compound: each molecule has two hydrogen atoms chemically joined to one oxygen atom.",
+        "question": ("What is a compound?", ("Different elements chemically joined", "A single type of atom only", "A mixture separated by sorting", "A physical state"), "A", "A compound contains atoms of different elements chemically bonded in a fixed ratio."),
+    },
+    "Physics": {
+        "notes": "Physics models motion, forces, energy, waves and electricity. State units and identify which quantities are measured before calculating.",
+        "example": "A 6 N force moves an object 2 m in its direction: work done = force × distance = 12 J.",
+        "question": ("What is the SI unit of force?", ("Newton", "Joule", "Watt", "Metre"), "A", "Force is measured in newtons (N); joules measure work or energy."),
+    },
+    "ICT": {
+        "notes": "ICT combines digital systems, data, communication and responsible technology use. Check sources, protect personal information and explain how a process works.",
+        "example": "A strong password combines length and uniqueness; a password manager can store it securely rather than reusing it.",
+        "question": ("Which action best protects an online account?", ("Use a unique long password and multi-factor authentication", "Reuse a short password", "Share a one-time code", "Post recovery answers publicly"), "A", "Unique passwords and multi-factor authentication reduce the risk of account takeover."),
+    },
+    "Business Studies": {
+        "notes": "Business Studies examines how people organise resources to meet needs. Distinguish revenue, costs and profit when interpreting a business situation.",
+        "example": "If sales revenue is KSh 8,000 and total costs are KSh 5,500, profit = 8,000 − 5,500 = KSh 2,500.",
+        "question": ("A business earns KSh 8,000 and spends KSh 5,500. What is its profit?", ("KSh 2,500", "KSh 5,500", "KSh 8,000", "KSh 13,500"), "A", "Profit equals revenue minus costs: KSh 8,000 − KSh 5,500 = KSh 2,500."),
+    },
+    "Geography": {
+        "notes": "Geography studies places, environments and people. Use map keys, direction, scale and evidence to explain patterns and connections.",
+        "example": "On a map with a scale of 1 cm to 2 km, a 4 cm route represents 8 km on the ground.",
+        "question": ("A map scale is 1 cm : 2 km. What ground distance does 4 cm represent?", ("8 km", "6 km", "4 km", "2 km"), "A", "Multiply 4 cm by 2 km per centimetre to get 8 km."),
+    },
+    "Pre-Technical Studies": {
+        "notes": "Pre-Technical Studies uses design, tools, materials and simple systems to solve practical problems safely and clearly.",
+        "example": "A closed circuit provides a complete conducting path from one cell terminal, through a load, and back to the other terminal.",
+        "question": ("What happens when a switch opens a simple circuit?", ("The conducting path is broken", "The cell changes into a wire", "The lamp creates extra cells", "Current has no path to follow but still flows"), "A", "An open switch makes a gap, so the circuit is incomplete and current stops."),
+    },
+    "Agriculture & Nutrition": {
+        "notes": "Agriculture and Nutrition connects food production, soil, plants, animal care and healthy diets with sustainable use of resources.",
+        "example": "Seeds need suitable moisture, oxygen and warmth to germinate; light is usually needed after the shoot emerges.",
+        "question": ("Which conditions are commonly needed for seed germination?", ("Moisture, oxygen and warmth", "Salt, darkness and no air", "Only direct sunlight", "Freezing temperatures"), "A", "Water, oxygen and a suitable temperature enable the processes needed for germination."),
+    },
+    "Social Studies": {
+        "notes": "Social Studies explores people, communities, history, citizenship and environments. Use sources respectfully and compare perspectives before drawing conclusions.",
+        "example": "A map key explains the symbols used to represent roads, rivers and public services.",
+        "question": ("What does a map key help a reader understand?", ("The meaning of map symbols", "The map's paper weight", "The weather next year", "A country's population exactly"), "A", "A key or legend explains the symbols used on a map."),
+    },
+    "Computer Science": {
+        "notes": "Computer Science develops computational thinking through algorithms, data representation, programming and testing.",
+        "example": "A loop repeats a set of instructions; a condition can decide whether the loop continues.",
+        "question": ("What is an algorithm?", ("A finite, ordered set of steps for a task", "A computer screen", "A type of battery", "An untested guess"), "A", "An algorithm gives clear steps that can be followed to solve a problem."),
+    },
+    "STEM": {
+        "notes": "The STEM pathway combines science, technology, engineering and mathematics to investigate questions and design tested solutions.",
+        "example": "A prototype can be tested against a measurable requirement, such as lifting a 500 g load safely.",
+        "question": ("What is a useful first step when evaluating a prototype?", ("Compare test results with the design requirements", "Assume it works without testing", "Change every variable at once", "Ignore user safety"), "A", "Testing against clear requirements gives evidence about whether the prototype meets its purpose."),
+    },
+    "Social Sciences": {
+        "notes": "Social Sciences examine people, institutions and societies using evidence, respectful discussion and more than one perspective.",
+        "example": "A survey about transport can be grouped by age or location to reveal patterns, while protecting respondents' privacy.",
+        "question": ("Why compare more than one source when studying a social issue?", ("To check evidence and recognise different perspectives", "To avoid considering evidence", "To guarantee every source agrees", "To reveal private data"), "A", "Comparing credible sources helps identify agreement, limitations and differing perspectives."),
+    },
+    "Arts & Sports": {
+        "notes": "Arts and Sports develop creativity, expression, movement and collaboration. Set a clear goal, practise safely and reflect on progress.",
+        "example": "A performer can improve timing by practising a short sequence slowly, then increasing speed while maintaining accuracy.",
+        "question": ("What is a helpful way to improve a performance skill?", ("Practise a focused sequence and reflect on feedback", "Skip warm-ups and repeat mistakes", "Avoid setting a goal", "Compare unrelated skills only"), "A", "Focused practice and useful feedback help a learner identify and improve specific skills."),
+    },
+}
+
+
+def infer_academic_band(curriculum, level):
+    normalized = (level or "").casefold()
+    bands = CURRICULUM_TAXONOMY.get(curriculum, {})
+    if curriculum == "Cambridge International":
+        if "a-level" in normalized or "a level" in normalized or "grade 12" in normalized or "grade 13" in normalized:
+            return "AS & A-Level (Grades 12–13)"
+        if "igcse" in normalized or "grade 10" in normalized or "grade 11" in normalized:
+            return "IGCSE (Grades 10–11)"
+        if "lower secondary" in normalized or "checkpoint" in normalized or "ks3" in normalized:
+            return "Lower Secondary / Checkpoint (Stages 7–9)"
+        return "Primary (Stages 1–6)"
+    if curriculum == "Kenya CBC":
+        match = re.search(r"(?:grade|form)\s*(\d+)", normalized)
+        if match:
+            grade = int(match.group(1))
+            if grade <= 3:
+                return "Lower Primary (Grades 1–3)"
+            if grade <= 6:
+                return "Upper Primary / KPSEA (Grades 4–6)"
+            if grade <= 9:
+                return "Junior School / KJSEA (Grades 7–9)"
+            return "Senior School (Grades 10–12)"
+        if "senior" in normalized or "stem" in normalized or "kjsea" in normalized:
+            return "Senior School (Grades 10–12)" if "senior" in normalized else "Junior School / KJSEA (Grades 7–9)"
+        return "Upper Primary / KPSEA (Grades 4–6)"
+    return next(iter(bands), None)
+
+
 ALLOWED_RICH_TAGS = {
     "p", "strong", "b", "em", "i", "ul", "ol", "li", "h3", "h4", "blockquote", "code", "br",
 }
@@ -121,11 +295,93 @@ def build_lesson_pdf(lesson, course):
     return buffer.getvalue()
 
 
+def build_resource_pdf(resource):
+    buffer = BytesIO()
+    styles = getSampleStyleSheet()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        rightMargin=0.7 * inch,
+        leftMargin=0.7 * inch,
+        topMargin=0.65 * inch,
+        bottomMargin=0.65 * inch,
+        title=resource.title,
+    )
+    story = [
+        Paragraph("ELITE REVISION · ORIGINAL REVISION MATERIAL", styles["Title"]),
+        Spacer(1, 0.18 * inch),
+        Paragraph(escape(resource.title), styles["Heading1"]),
+        Paragraph(
+            escape(f"{resource.curriculum} · {resource.level} · {resource.subject}"),
+            styles["Heading2"],
+        ),
+    ]
+    plain_text = re.sub(r"</(?:p|li|h[1-4]|blockquote)>", "\n", resource.content_html or "")
+    plain_text = re.sub(r"<[^>]+>", " ", unescape(plain_text))
+    for paragraph in (part.strip() for part in plain_text.splitlines()):
+        if paragraph:
+            safe_text = escape(paragraph.encode("latin-1", "replace").decode("latin-1"))
+            story.extend((Paragraph(safe_text, styles["BodyText"]), Spacer(1, 0.08 * inch)))
+    document.build(story)
+    return buffer.getvalue()
+
+
+def normalize_video_embed_url(value):
+    parsed = urlparse((value or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https":
+        raise ValueError("Video links must use HTTPS.")
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
+        video_id = (
+            parse_qs(parsed.query).get("v", [""])[0]
+            if parsed.path == "/watch"
+            else parsed.path.split("/")[-1]
+            if parsed.path.startswith(("/embed/", "/shorts/"))
+            else ""
+        )
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            raise ValueError("Use a direct YouTube video link, not a search or channel page.")
+        return f"https://www.youtube-nocookie.com/embed/{video_id}"
+    if host in {"youtu.be", "www.youtu.be"}:
+        video_id = parsed.path.strip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            raise ValueError("Enter a valid YouTube video link.")
+        return f"https://www.youtube-nocookie.com/embed/{video_id}"
+    if host in {"vimeo.com", "www.vimeo.com", "player.vimeo.com"}:
+        video_id = parsed.path.rstrip("/").split("/")[-1]
+        if not video_id.isdigit():
+            raise ValueError("Enter a direct Vimeo video link.")
+        return f"https://player.vimeo.com/video/{video_id}"
+    if host and parsed.path.lower().endswith(".mp4"):
+        return value.strip()
+    raise ValueError("Use a direct YouTube, Vimeo, or HTTPS MP4 video link.")
+
+
 class Enrollment(db.Model):
     __tablename__ = "enrollments"
     student_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
     course_id = db.Column(db.Integer, db.ForeignKey("courses.id"), primary_key=True)
     enrolled_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class School(db.Model):
+    __tablename__ = "schools"
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(160), nullable=False)
+    code = db.Column(db.String(32), unique=True, nullable=False, index=True)
+    curriculum_focus = db.Column(db.String(80), nullable=False)
+    country = db.Column(db.String(80), nullable=False, default="Kenya")
+    subscription_tier = db.Column(db.String(40), nullable=False, default="Starter School")
+    student_limit = db.Column(db.Integer, nullable=False, default=250)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    created_by_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", use_alter=True, name="fk_school_created_by")
+    )
+    members = db.relationship(
+        "User", foreign_keys="User.school_id", back_populates="school"
+    )
+    created_by = db.relationship("User", foreign_keys=[created_by_id])
 
 
 class User(UserMixin, db.Model):
@@ -139,7 +395,10 @@ class User(UserMixin, db.Model):
     study_streak_days = db.Column(db.Integer, nullable=False, default=0)
     student_link_code = db.Column(db.String(64), unique=True, index=True)
     parent_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), index=True)
+    class_stream = db.Column(db.String(100))
     parent = db.relationship("User", remote_side=[id], backref="children")
+    school = db.relationship("School", foreign_keys=[school_id], back_populates="members")
     enrolled_courses = db.relationship(
         "Course", secondary="enrollments", back_populates="students"
     )
@@ -166,7 +425,10 @@ class Course(db.Model):
     price_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     is_published = db.Column(db.Boolean, nullable=False, default=False)
     created_by_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), index=True)
+    academic_band = db.Column(db.String(100))
     creator = db.relationship("User", foreign_keys=[created_by_id])
+    school = db.relationship("School")
     students = db.relationship(
         "User", secondary="enrollments", back_populates="enrolled_courses"
     )
@@ -286,14 +548,20 @@ class Tutor(db.Model):
     subjects = db.Column(db.JSON, nullable=False, default=list)
     hourly_rate_usd = db.Column(db.Numeric(8, 2), nullable=False)
     hourly_rate_kes = db.Column(db.Numeric(10, 2), nullable=False)
+    group_rate_usd = db.Column(db.Numeric(8, 2), nullable=False, default=0)
+    group_rate_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     timezone = db.Column(db.String(64), nullable=False, default="Africa/Nairobi")
     rating = db.Column(db.Float, nullable=False, default=4.8)
     review_count = db.Column(db.Integer, nullable=False, default=0)
     availability_summary = db.Column(db.String(255), nullable=False, default="")
+    payout_method = db.Column(db.String(20), nullable=False, default="M-Pesa")
+    payout_account = db.Column(db.String(160))
     meeting_platform = db.Column(db.String(30), nullable=False, default="Jitsi")
     meeting_link = db.Column(db.String(500))
     is_available = db.Column(db.Boolean, nullable=False, default=True)
     user = db.relationship("User")
+    bookings = db.relationship("TuitionBooking", back_populates="tutor")
+    group_sessions = db.relationship("TutorGroupSession", back_populates="tutor")
 
 
 class TuitionBooking(db.Model):
@@ -308,11 +576,174 @@ class TuitionBooking(db.Model):
     status = db.Column(db.String(20), nullable=False, default="confirmed")
     meeting_link = db.Column(db.String(500))
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
-    tutor = db.relationship("Tutor")
+    tutor = db.relationship("Tutor", back_populates="bookings")
     student = db.relationship("User")
     __table_args__ = (
         UniqueConstraint("tutor_id", "scheduled_utc", name="uq_tutor_booking_time"),
     )
+
+
+class TutorGroupSession(db.Model):
+    __tablename__ = "tutor_group_sessions"
+    id = db.Column(db.Integer, primary_key=True)
+    tutor_id = db.Column(db.Integer, db.ForeignKey("tutors.id"), nullable=False, index=True)
+    subject = db.Column(db.String(80), nullable=False)
+    scheduled_utc = db.Column(db.DateTime, nullable=False, index=True)
+    tutor_timezone = db.Column(db.String(64), nullable=False)
+    duration_minutes = db.Column(db.Integer, nullable=False, default=60)
+    capacity = db.Column(db.Integer, nullable=False, default=8)
+    meeting_link = db.Column(db.String(500), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="open")
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    tutor = db.relationship("Tutor", back_populates="group_sessions")
+    bookings = db.relationship(
+        "GroupTuitionBooking", back_populates="group_session", cascade="all, delete-orphan"
+    )
+    __table_args__ = (
+        UniqueConstraint("tutor_id", "scheduled_utc", name="uq_tutor_group_session_time"),
+    )
+
+
+class GroupTuitionBooking(db.Model):
+    __tablename__ = "group_tuition_bookings"
+    id = db.Column(db.Integer, primary_key=True)
+    group_session_id = db.Column(
+        db.Integer, db.ForeignKey("tutor_group_sessions.id"), nullable=False, index=True
+    )
+    student_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    student_timezone = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="confirmed")
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    group_session = db.relationship("TutorGroupSession", back_populates="bookings")
+    student = db.relationship("User")
+    __table_args__ = (
+        UniqueConstraint("group_session_id", "student_id", name="uq_group_session_student"),
+    )
+
+
+class ResourceItem(db.Model):
+    __tablename__ = "resource_items"
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.Integer, db.ForeignKey("courses.id"), index=True)
+    lesson_id = db.Column(db.Integer, db.ForeignKey("lessons.id"), index=True)
+    author_id = db.Column(db.Integer, db.ForeignKey("users.id"), index=True)
+    curriculum = db.Column(db.String(40), nullable=False, index=True)
+    level = db.Column(db.String(100), nullable=False, index=True)
+    subject = db.Column(db.String(100), nullable=False, index=True)
+    title = db.Column(db.String(180), nullable=False)
+    resource_type = db.Column(db.String(30), nullable=False, index=True)
+    description = db.Column(db.String(500), nullable=False, default="")
+    content_html = db.Column(db.Text, nullable=False, default="")
+    video_url = db.Column(db.String(1000))
+    practice_json = db.Column(db.JSON)
+    pdf_data = db.Column(db.LargeBinary)
+    pdf_filename = db.Column(db.String(255))
+    is_published = db.Column(db.Boolean, nullable=False, default=False)
+    is_free = db.Column(db.Boolean, nullable=False, default=True)
+    view_count = db.Column(db.Integer, nullable=False, default=0)
+    completion_count = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    course = db.relationship("Course")
+    lesson = db.relationship("Lesson")
+    author = db.relationship("User")
+    usages = db.relationship("ResourceUsage", back_populates="resource", cascade="all, delete-orphan")
+    __table_args__ = (
+        UniqueConstraint("course_id", "lesson_id", "resource_type", "title", name="uq_seed_resource_item"),
+    )
+
+
+class ResourceUsage(db.Model):
+    __tablename__ = "resource_usages"
+    id = db.Column(db.Integer, primary_key=True)
+    resource_id = db.Column(db.Integer, db.ForeignKey("resource_items.id"), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    completed_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    royalty_usd = db.Column(db.Numeric(8, 2), nullable=False, default=0)
+    royalty_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    resource = db.relationship("ResourceItem", back_populates="usages")
+    user = db.relationship("User")
+    __table_args__ = (
+        UniqueConstraint("resource_id", "user_id", name="uq_resource_completion_per_user"),
+    )
+
+
+class TutorPayout(db.Model):
+    __tablename__ = "tutor_payouts"
+    id = db.Column(db.Integer, primary_key=True)
+    tutor_id = db.Column(db.Integer, db.ForeignKey("tutors.id"), nullable=False)
+    amount_usd = db.Column(db.Numeric(8, 2), nullable=False)
+    amount_kes = db.Column(db.Numeric(10, 2), nullable=False)
+    method = db.Column(db.String(20), nullable=False)
+    destination = db.Column(db.String(160), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    requested_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    processed_at = db.Column(db.DateTime)
+    tutor = db.relationship("Tutor")
+
+
+class SchoolClass(db.Model):
+    __tablename__ = "school_classes"
+    id = db.Column(db.Integer, primary_key=True)
+    school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), nullable=False, index=True)
+    name = db.Column(db.String(100), nullable=False)
+    grade = db.Column(db.String(40), nullable=False)
+    curriculum = db.Column(db.String(40), nullable=False)
+    teacher_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    school = db.relationship("School")
+    teacher = db.relationship("User")
+    __table_args__ = (
+        UniqueConstraint("school_id", "name", name="uq_school_class_name"),
+    )
+
+
+class SchoolAssignment(db.Model):
+    __tablename__ = "school_assignments"
+    id = db.Column(db.Integer, primary_key=True)
+    school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), nullable=False, index=True)
+    class_id = db.Column(db.Integer, db.ForeignKey("school_classes.id"), nullable=False, index=True)
+    course_id = db.Column(db.Integer, db.ForeignKey("courses.id"))
+    created_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    title = db.Column(db.String(180), nullable=False)
+    instructions = db.Column(db.Text, nullable=False, default="")
+    questions_json = db.Column(db.JSON, nullable=False, default=list)
+    due_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    school = db.relationship("School")
+    school_class = db.relationship("SchoolClass")
+    course = db.relationship("Course")
+    created_by = db.relationship("User")
+
+
+class AssignmentSubmission(db.Model):
+    __tablename__ = "assignment_submissions"
+    id = db.Column(db.Integer, primary_key=True)
+    assignment_id = db.Column(db.Integer, db.ForeignKey("school_assignments.id"), nullable=False)
+    student_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    score_percent = db.Column(db.Float)
+    submitted_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    assignment = db.relationship("SchoolAssignment")
+    student = db.relationship("User")
+    __table_args__ = (
+        UniqueConstraint("assignment_id", "student_id", name="uq_school_assignment_submission"),
+    )
+
+
+class SchoolPayment(db.Model):
+    __tablename__ = "school_payments"
+    id = db.Column(db.Integer, primary_key=True)
+    school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), nullable=False, index=True)
+    subscription_tier = db.Column(db.String(40), nullable=False)
+    amount_usd = db.Column(db.Numeric(8, 2), nullable=False)
+    amount_kes = db.Column(db.Numeric(10, 2), nullable=False)
+    method = db.Column(db.String(20), nullable=False)
+    transaction_code = db.Column(db.String(30), unique=True)
+    checkout_url = db.Column(db.String(1000))
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    reviewed_at = db.Column(db.DateTime)
+    reviewer_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    school = db.relationship("School")
+    reviewer = db.relationship("User")
 
 
 class PaymentSubmission(db.Model):
@@ -361,6 +792,8 @@ def create_app(test_config=None):
         ADMIN_REGISTRATION_KEY=os.environ.get("ADMIN_REGISTRATION_KEY", ""),
         INTASEND_PAYMENT_LINK=os.environ.get("INTASEND_PAYMENT_LINK", ""),
         PAYPAL_ME_URL=os.environ.get("PAYPAL_ME_URL", ""),
+        CONTENT_ROYALTY_USD=Decimal(os.environ.get("CONTENT_ROYALTY_USD", "0.05")),
+        CONTENT_ROYALTY_KES=Decimal(os.environ.get("CONTENT_ROYALTY_KES", "6")),
         MAX_CONTENT_LENGTH=10 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -368,6 +801,12 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    if any(
+        not Decimal(str(app.config[key])).is_finite()
+        or Decimal(str(app.config[key])) < 0
+        for key in ("CONTENT_ROYALTY_USD", "CONTENT_ROYALTY_KES")
+    ):
+        raise RuntimeError("Content royalty rates must be finite, non-negative amounts.")
     if app.config["APP_ENV"] == "production" and not app.config.get("TESTING"):
         missing = [
             key for key, value in {
@@ -456,7 +895,6 @@ def create_app(test_config=None):
         return redirect(url_for(destination))
 
     def render_catalog(curriculum="", limit=None):
-        seed_curriculum_data()
         published_courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         courses_query = Course.query.filter_by(is_published=True)
         if curriculum in ("Cambridge International", "Kenya CBC"):
@@ -545,26 +983,992 @@ def create_app(test_config=None):
             current_user.role == "tutor" and course.created_by_id == current_user.id
         )
 
+    def has_full_library_access(user):
+        if not user.is_authenticated:
+            return False
+        if user.school and user.school.is_active and user.school.subscription_tier in {
+            "Campus Pro", "Enterprise",
+        }:
+            return True
+        subscription = Subscription.query.filter_by(
+            student_id=user.id, status="active"
+        ).order_by(Subscription.id.desc()).first()
+        return bool(
+            subscription
+            and subscription.plan_key in {"standard", "diaspora"}
+            and (not subscription.renews_at or subscription.renews_at > datetime.now(timezone.utc))
+        )
+
+    def resource_visible_to_user(resource):
+        return (
+            resource.is_free
+            or (
+                current_user.is_authenticated
+                and resource.author_id == current_user.id
+            )
+            or has_full_library_access(current_user)
+        )
+
+    @app.get("/resources")
+    def resource_library():
+        curriculum = request.args.get("curriculum", "")
+        level = request.args.get("level", "")
+        subject = request.args.get("subject", "")
+        resource_type = request.args.get("type", "")
+        if curriculum and curriculum not in CURRICULUM_TAXONOMY:
+            abort(400)
+        if resource_type and resource_type not in RESOURCE_TYPES:
+            abort(400)
+        if level and curriculum and level not in CURRICULUM_TAXONOMY[curriculum]:
+            abort(400)
+        if subject and curriculum:
+            valid_subjects = {
+                item for subjects in CURRICULUM_TAXONOMY[curriculum].values()
+                for item in subjects
+            }
+            if subject not in valid_subjects:
+                abort(400)
+        query = ResourceItem.query.filter_by(is_published=True)
+        if curriculum:
+            query = query.filter_by(curriculum=curriculum)
+        if level:
+            query = query.filter_by(level=level)
+        if subject:
+            query = query.filter_by(subject=subject)
+        if resource_type:
+            query = query.filter_by(resource_type=resource_type)
+        pagination = query.order_by(
+            ResourceItem.is_free.desc(), ResourceItem.curriculum,
+            ResourceItem.level, ResourceItem.subject, ResourceItem.title,
+        ).paginate(page=max(1, request.args.get("page", 1, type=int)), per_page=48, error_out=False)
+        levels = list(CURRICULUM_TAXONOMY.get(curriculum, {}).keys())
+        subjects = sorted({
+            item for values in CURRICULUM_TAXONOMY.get(curriculum, {}).values()
+            for item in values
+        })
+        return render_template(
+            "resource_library.html",
+            resources=pagination.items,
+            pagination=pagination,
+            curriculum=curriculum,
+            level=level,
+            subject=subject,
+            resource_type=resource_type,
+            levels=levels,
+            subjects=subjects,
+            resource_types=RESOURCE_TYPES,
+            taxonomy=CURRICULUM_TAXONOMY,
+        )
+
+    @app.get("/resources/<int:resource_id>")
+    def resource_detail(resource_id):
+        resource = db.session.get(ResourceItem, resource_id)
+        if resource is None or not resource.is_published:
+            abort(404)
+        unlocked = resource_visible_to_user(resource)
+        if unlocked:
+            resource.view_count += 1
+            db.session.commit()
+        return render_template(
+            "resource_detail.html",
+            resource=resource,
+            unlocked=unlocked,
+            practice_result=session.pop(f"resource_practice_{resource.id}", None),
+            video_embed_url=(
+                resource.video_url
+                if resource.video_url and (
+                    resource.video_url.startswith(
+                        ("https://www.youtube-nocookie.com/embed/", "https://player.vimeo.com/video/")
+                    )
+                    or resource.video_url.lower().endswith(".mp4")
+                )
+                else None
+            ),
+        )
+
+    @app.post("/resources/<int:resource_id>/practice")
+    def practice_resource(resource_id):
+        resource = db.session.get(ResourceItem, resource_id)
+        if (
+            resource is None or not resource.is_published
+            or resource.resource_type != "topical_test"
+            or not resource_visible_to_user(resource)
+            or not resource.practice_json
+        ):
+            abort(404)
+        answer = request.form.get("answer", "")
+        question = resource.practice_json
+        session[f"resource_practice_{resource.id}"] = {
+            "correct": answer == question["correct"],
+            "answer": answer,
+            "explanation": question.get("explanation", ""),
+        }
+        return redirect(url_for("resource_detail", resource_id=resource.id))
+
+    @app.post("/resources/<int:resource_id>/complete")
+    @roles_required("student")
+    def complete_resource(resource_id):
+        resource = db.session.get(ResourceItem, resource_id)
+        if resource is None or not resource.is_published:
+            abort(404)
+        if not resource_visible_to_user(resource):
+            flash("This complete revision resource is included with a Standard or Diaspora plan.", "info")
+            return redirect(url_for("pricing"))
+        prior = ResourceUsage.query.filter_by(
+            resource_id=resource.id, user_id=current_user.id
+        ).first()
+        if prior is None:
+            royalty_usd = (
+                Decimal(str(current_app.config["CONTENT_ROYALTY_USD"]))
+                if resource.author_id else Decimal("0")
+            )
+            royalty_kes = (
+                Decimal(str(current_app.config["CONTENT_ROYALTY_KES"]))
+                if resource.author_id else Decimal("0")
+            )
+            db.session.add(ResourceUsage(
+                resource_id=resource.id,
+                user_id=current_user.id,
+                royalty_usd=royalty_usd,
+                royalty_kes=royalty_kes,
+            ))
+            resource.completion_count += 1
+            db.session.commit()
+        flash("Revision activity saved to your progress.", "success")
+        return redirect(url_for("resource_detail", resource_id=resource.id))
+
+    @app.get("/resources/<int:resource_id>/download")
+    def download_resource(resource_id):
+        resource = db.session.get(ResourceItem, resource_id)
+        if resource is None or not resource.is_published:
+            abort(404)
+        if not resource_visible_to_user(resource):
+            flash("Upgrade to unlock the complete downloadable revision pack.", "info")
+            return redirect(url_for("pricing"))
+        if resource.pdf_data:
+            pdf_bytes = resource.pdf_data
+        elif resource.lesson and resource.course:
+            pdf_bytes = build_lesson_pdf(resource.lesson, resource.course)
+        else:
+            pdf_bytes = build_resource_pdf(resource)
+        filename = resource.pdf_filename or secure_filename(f"{resource.title}.pdf")
+        return send_file(
+            BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True,
+            download_name=filename,
+        )
+
+    @app.route("/tutor/studio", methods=["GET", "POST"])
+    @roles_required("tutor")
+    def tutor_studio():
+        tutor = Tutor.query.filter_by(user_id=current_user.id).first()
+        if not tutor or not tutor.verified:
+            flash("A verified tutor profile is required before publishing materials.", "error")
+            return redirect(url_for("tutor_profile"))
+        if request.method == "POST":
+            action = request.form.get("action", "publish")
+            if action == "create_group":
+                subject = request.form.get("group_subject", "")
+                zone_name = tutor.timezone
+                try:
+                    zone = ZoneInfo(zone_name)
+                    local_start = datetime.fromisoformat(request.form.get("scheduled_local", ""))
+                    if local_start.tzinfo is not None:
+                        raise ValueError
+                    scheduled_utc = local_start.replace(tzinfo=zone, fold=0).astimezone(
+                        timezone.utc
+                    ).replace(tzinfo=None)
+                    if (
+                        scheduled_utc.replace(tzinfo=timezone.utc).astimezone(zone).replace(tzinfo=None)
+                        != local_start
+                    ):
+                        raise ValueError
+                except (ValueError, ZoneInfoNotFoundError):
+                    flash("Choose a valid local date and time for your group session.", "error")
+                    return redirect(url_for("tutor_studio"))
+                duration = request.form.get("duration_minutes", type=int)
+                capacity = request.form.get("capacity", type=int)
+                if (
+                    subject not in (tutor.subjects or [])
+                    or duration not in {30, 60}
+                    or capacity is None or capacity < 2 or capacity > 50
+                ):
+                    flash("Choose one of your subjects, a 30- or 60-minute duration and capacity from 2 to 50.", "error")
+                    return redirect(url_for("tutor_studio"))
+                if (
+                    Decimal(tutor.group_rate_usd or 0) <= 0
+                    and Decimal(tutor.group_rate_kes or 0) <= 0
+                ):
+                    flash("Set a positive group tuition rate in your tutor profile first.", "error")
+                    return redirect(url_for("tutor_profile"))
+                if scheduled_utc <= datetime.now(timezone.utc).replace(tzinfo=None):
+                    flash("Choose a future group session time.", "error")
+                    return redirect(url_for("tutor_studio"))
+                end_time = scheduled_utc + timedelta(minutes=duration)
+                one_to_one = TuitionBooking.query.filter_by(
+                    tutor_id=tutor.id, status="confirmed"
+                ).all()
+                existing_groups = TutorGroupSession.query.filter_by(
+                    tutor_id=tutor.id, status="open"
+                ).all()
+                if any(
+                    scheduled_utc < booking.scheduled_utc + timedelta(minutes=booking.duration_minutes)
+                    and end_time > booking.scheduled_utc
+                    for booking in one_to_one
+                ) or any(
+                    scheduled_utc < group.scheduled_utc + timedelta(minutes=group.duration_minutes)
+                    and end_time > group.scheduled_utc
+                    for group in existing_groups
+                ):
+                    flash("That time overlaps another tutor session. Choose another time.", "error")
+                    return redirect(url_for("tutor_studio"))
+                if tutor.meeting_platform == "Jitsi":
+                    meeting_link = f"https://meet.jit.si/EliteRevision-Group-{secrets.token_urlsafe(10)}"
+                elif tutor.meeting_platform in {"Google Meet", "Zoom"} and tutor.meeting_link:
+                    parsed_link = urlparse(tutor.meeting_link)
+                    allowed_hosts = (
+                        {"meet.google.com"} if tutor.meeting_platform == "Google Meet"
+                        else {"zoom.us", "www.zoom.us"}
+                    )
+                    if parsed_link.scheme != "https" or parsed_link.hostname not in allowed_hosts:
+                        flash("Your classroom link is invalid. Update your tutor profile first.", "error")
+                        return redirect(url_for("tutor_profile"))
+                    meeting_link = tutor.meeting_link
+                else:
+                    flash("Configure a classroom link in your tutor profile first.", "error")
+                    return redirect(url_for("tutor_profile"))
+                db.session.add(TutorGroupSession(
+                    tutor_id=tutor.id,
+                    subject=subject,
+                    scheduled_utc=scheduled_utc,
+                    tutor_timezone=zone_name,
+                    duration_minutes=duration,
+                    capacity=capacity,
+                    meeting_link=meeting_link,
+                ))
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    flash("A group session is already scheduled at that time.", "error")
+                    return redirect(url_for("tutor_studio"))
+                flash("Your group tuition session is open for bookings.", "success")
+                return redirect(url_for("tutor_studio"))
+            if action == "payout":
+                method = request.form.get("method", "")
+                destination = request.form.get("destination", "").strip()
+                try:
+                    amount_usd = Decimal(request.form.get("amount_usd", "0") or "0")
+                    amount_kes = Decimal(request.form.get("amount_kes", "0") or "0")
+                    if amount_usd < 0 or amount_kes < 0 or not (amount_usd or amount_kes):
+                        raise InvalidOperation
+                except (InvalidOperation, ValueError):
+                    flash("Enter a valid payout amount.", "error")
+                    return redirect(url_for("tutor_studio"))
+                if method not in {"M-Pesa", "Bank", "PayPal"} or not destination:
+                    flash("Choose a payout method and provide its destination.", "error")
+                    return redirect(url_for("tutor_studio"))
+                earnings = _tutor_earnings(tutor)
+                if amount_usd > earnings["available_usd"] or amount_kes > earnings["available_kes"]:
+                    flash("The requested payout is greater than your available balance.", "error")
+                    return redirect(url_for("tutor_studio"))
+                tutor.payout_method = method
+                tutor.payout_account = destination[:160]
+                db.session.add(TutorPayout(
+                    tutor_id=tutor.id,
+                    amount_usd=amount_usd,
+                    amount_kes=amount_kes,
+                    method=method,
+                    destination=destination[:160],
+                ))
+                db.session.commit()
+                flash("Your payout request has been submitted for review.", "success")
+                return redirect(url_for("tutor_studio"))
+
+            title = request.form.get("title", "").strip()
+            curriculum = request.form.get("curriculum", "")
+            level = request.form.get("level", "").strip()
+            subject = request.form.get("subject", "").strip()
+            resource_type = request.form.get("resource_type", "")
+            subjects = {
+                item for band in CURRICULUM_TAXONOMY.get(curriculum, {}).values()
+                for item in band
+            }
+            if (
+                not title or not level or subject not in subjects
+                or resource_type not in RESOURCE_TYPES
+            ):
+                flash("Enter a title, valid curriculum level, subject and material type.", "error")
+                return redirect(url_for("tutor_studio"))
+
+            content_html = ""
+            video_url = None
+            practice_json = None
+            pdf_data = None
+            pdf_filename = None
+            if resource_type == "study_notes":
+                notes = request.form.get("notes_html", "").strip()
+                examples = request.form.get("worked_example", "").strip()
+                if not notes:
+                    flash("Study notes are required.", "error")
+                    return redirect(url_for("tutor_studio"))
+                content_html = sanitize_rich_text(notes)
+                if examples:
+                    content_html += f"<h3>Worked example</h3>{sanitize_rich_text(examples)}"
+            elif resource_type == "video_tutorial":
+                try:
+                    video_url = normalize_video_embed_url(request.form.get("video_url", ""))
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("tutor_studio"))
+                content_html = sanitize_rich_text(
+                    request.form.get("video_context", "A tutor-selected video tutorial.")
+                )
+            elif resource_type == "topical_test":
+                prompt = request.form.get("question_text", "").strip()
+                options = [
+                    request.form.get(f"option_{letter.lower()}", "").strip()
+                    for letter in "ABCD"
+                ]
+                correct = request.form.get("correct_option", "")
+                explanation = request.form.get("explanation", "").strip()
+                if not prompt or not all(options) or correct not in {"A", "B", "C", "D"}:
+                    flash("A topical test needs a question, four options and a correct answer.", "error")
+                    return redirect(url_for("tutor_studio"))
+                practice_json = {
+                    "question": prompt,
+                    "options": options,
+                    "correct": correct,
+                    "explanation": explanation,
+                }
+                content_html = sanitize_rich_text(
+                    request.form.get("content_html", "Choose an answer to check your understanding.")
+                )
+            else:
+                uploaded = request.files.get("pdf_file")
+                if not uploaded or not uploaded.filename or not uploaded.filename.lower().endswith(".pdf"):
+                    flash("Upload a PDF revision pack or marking scheme.", "error")
+                    return redirect(url_for("tutor_studio"))
+                pdf_data = uploaded.read(8 * 1024 * 1024 + 1)
+                if len(pdf_data) > 8 * 1024 * 1024 or not pdf_data.startswith(b"%PDF-"):
+                    flash("The upload must be a valid PDF no larger than 8 MB.", "error")
+                    return redirect(url_for("tutor_studio"))
+                pdf_filename = secure_filename(uploaded.filename)
+                content_html = sanitize_rich_text(
+                    request.form.get("past_paper_notes", "Original practice paper and marking scheme.")
+                )
+
+            item = ResourceItem(
+                author_id=current_user.id,
+                curriculum=curriculum,
+                level=level[:100],
+                subject=subject,
+                title=title[:180],
+                resource_type=resource_type,
+                description=request.form.get("description", "").strip()[:500],
+                content_html=content_html,
+                video_url=video_url,
+                practice_json=practice_json,
+                pdf_data=pdf_data,
+                pdf_filename=pdf_filename,
+                is_free=request.form.get("is_free") == "on",
+                is_published=True,
+            )
+            db.session.add(item)
+            db.session.commit()
+            flash("Your learning material is now published in the free resource library.", "success")
+            return redirect(url_for("tutor_studio"))
+
+        materials = ResourceItem.query.filter_by(author_id=tutor.user_id).order_by(
+            ResourceItem.created_at.desc()
+        ).all()
+        earnings = _tutor_earnings(tutor)
+        payouts = TutorPayout.query.filter_by(tutor_id=tutor.id).order_by(
+            TutorPayout.requested_at.desc()
+        ).limit(20).all()
+        completed_sessions = TuitionBooking.query.filter_by(
+            tutor_id=tutor.id, status="completed"
+        ).order_by(TuitionBooking.scheduled_utc.desc()).limit(20).all()
+        group_sessions = TutorGroupSession.query.filter_by(
+            tutor_id=tutor.id
+        ).order_by(TutorGroupSession.scheduled_utc.desc()).limit(20).all()
+        return render_template(
+            "tutor_studio.html",
+            tutor=tutor,
+            materials=materials,
+            earnings=earnings,
+            payouts=payouts,
+            completed_sessions=completed_sessions,
+            group_sessions=group_sessions,
+            taxonomy=CURRICULUM_TAXONOMY,
+            resource_types=RESOURCE_TYPES,
+        )
+
+    def _tutor_earnings(tutor):
+        completed_usage = db.session.query(
+            db.func.coalesce(db.func.sum(ResourceUsage.royalty_usd), 0),
+            db.func.coalesce(db.func.sum(ResourceUsage.royalty_kes), 0),
+        ).join(ResourceItem).filter(ResourceItem.author_id == tutor.user_id).first()
+        completed_bookings = TuitionBooking.query.filter_by(
+            tutor_id=tutor.id, status="completed"
+        ).all()
+        completed_group_bookings = GroupTuitionBooking.query.join(
+            TutorGroupSession
+        ).filter(
+            TutorGroupSession.tutor_id == tutor.id,
+            GroupTuitionBooking.status == "completed",
+        ).all()
+        booking_usd = sum(
+            (tutor.hourly_rate_usd * Decimal(item.duration_minutes) / Decimal(60))
+            for item in completed_bookings
+        )
+        booking_kes = sum(
+            (tutor.hourly_rate_kes * Decimal(item.duration_minutes) / Decimal(60))
+            for item in completed_bookings
+        )
+        group_usd = sum(
+            (tutor.group_rate_usd * Decimal(item.group_session.duration_minutes) / Decimal(60))
+            for item in completed_group_bookings
+        )
+        group_kes = sum(
+            (tutor.group_rate_kes * Decimal(item.group_session.duration_minutes) / Decimal(60))
+            for item in completed_group_bookings
+        )
+        payout_totals = db.session.query(
+            db.func.coalesce(db.func.sum(TutorPayout.amount_usd), 0),
+            db.func.coalesce(db.func.sum(TutorPayout.amount_kes), 0),
+        ).filter(TutorPayout.tutor_id == tutor.id).first()
+        total_usd = Decimal(str(completed_usage[0])) + booking_usd + group_usd
+        total_kes = Decimal(str(completed_usage[1])) + booking_kes + group_kes
+        return {
+            "views": db.session.query(
+                db.func.coalesce(db.func.sum(ResourceItem.view_count), 0)
+            ).filter(ResourceItem.author_id == tutor.user_id).scalar(),
+            "completions": db.session.query(
+                db.func.coalesce(db.func.sum(ResourceItem.completion_count), 0)
+            ).filter(ResourceItem.author_id == tutor.user_id).scalar(),
+            "sessions": len(completed_bookings) + len(completed_group_bookings),
+            "earned_usd": total_usd,
+            "earned_kes": total_kes,
+            "available_usd": max(Decimal("0"), total_usd - Decimal(str(payout_totals[0]))),
+            "available_kes": max(Decimal("0"), total_kes - Decimal(str(payout_totals[1]))),
+        }
+
+    @app.post("/tutor/studio/bookings/<int:booking_id>/complete")
+    @roles_required("tutor")
+    def complete_tuition_session(booking_id):
+        tutor = Tutor.query.filter_by(user_id=current_user.id, verified=True).first()
+        if not tutor:
+            abort(403)
+        booking = TuitionBooking.query.filter_by(
+            id=booking_id, tutor_id=tutor.id
+        ).first_or_404()
+        if booking.status != "confirmed":
+            abort(409)
+        booking.status = "completed"
+        db.session.commit()
+        flash("Tuition session marked complete and added to your ledger.", "success")
+        return redirect(url_for("tutor_studio"))
+
+    @app.post("/tutor/studio/groups/<int:group_session_id>/complete")
+    @roles_required("tutor")
+    def complete_group_session(group_session_id):
+        tutor = Tutor.query.filter_by(user_id=current_user.id, verified=True).first()
+        if not tutor:
+            abort(403)
+        group_session = TutorGroupSession.query.filter_by(
+            id=group_session_id, tutor_id=tutor.id
+        ).first_or_404()
+        if group_session.status != "open":
+            abort(409)
+        group_session.status = "completed"
+        for booking in group_session.bookings:
+            if booking.status == "confirmed":
+                booking.status = "completed"
+        db.session.commit()
+        flash("Group tuition attendance and earnings added to your ledger.", "success")
+        return redirect(url_for("tutor_studio"))
+
+    def make_school_code():
+        while True:
+            code = secrets.token_urlsafe(7).replace("-", "").replace("_", "").upper()[:10]
+            if not School.query.filter_by(code=code).first():
+                return code
+
+    @app.route("/schools", methods=["GET", "POST"])
+    def schools():
+        school = None
+        if current_user.is_authenticated and current_user.role == "school_admin":
+            school = db.session.get(School, current_user.school_id)
+        if request.method == "POST":
+            action = request.form.get("action", "create")
+            if action == "create":
+                if current_user.is_authenticated:
+                    abort(403)
+                name = request.form.get("school_name", "").strip()
+                full_name = request.form.get("full_name", "").strip()
+                email = request.form.get("email", "").strip().lower()
+                password = request.form.get("password", "")
+                curriculum_focus = request.form.get("curriculum_focus", "")
+                country = request.form.get("country", "Kenya").strip()
+                tier = request.form.get("subscription_tier", "Starter School")
+                if (
+                    not name or not full_name or not email
+                    or len(password) < 8
+                    or curriculum_focus not in {"Both", *CURRICULUM_TAXONOMY.keys()}
+                    or tier not in SCHOOL_TIERS
+                ):
+                    flash("Enter school and principal details, a valid curriculum and a password of at least 8 characters.", "error")
+                    return redirect(url_for("schools"))
+                if User.query.filter_by(email=email).first():
+                    flash("That email already has an account. Sign in, then contact support to set up your school.", "error")
+                    return redirect(url_for("schools"))
+                principal = User(
+                    full_name=full_name[:120],
+                    email=email,
+                    role="school_admin",
+                    timezone="Africa/Nairobi",
+                )
+                principal.set_password(password)
+                db.session.add(principal)
+                db.session.flush()
+                limits = SCHOOL_TIERS[tier]
+                school = School(
+                    name=name[:160],
+                    code=make_school_code(),
+                    curriculum_focus=curriculum_focus,
+                    country=country[:80] or "Kenya",
+                    subscription_tier=tier,
+                    student_limit=limits["student_limit"],
+                    is_active=tier == "Starter School",
+                    created_by_id=principal.id,
+                )
+                db.session.add(school)
+                db.session.flush()
+                principal.school_id = school.id
+                principal.class_stream = "School administrator"
+                db.session.commit()
+                login_user(principal)
+                flash(
+                    "Your school workspace is ready. Submit a subscription payment to activate a paid tier."
+                    if not school.is_active
+                    else "Your school workspace is ready.",
+                    "success",
+                )
+                return redirect(url_for("school_admin"))
+
+            if not current_user.is_authenticated or current_user.role != "school_admin":
+                abort(403)
+            school = db.session.get(School, current_user.school_id)
+            if not school:
+                abort(404)
+            if action == "rotate_code":
+                school.code = make_school_code()
+                db.session.commit()
+                flash("A new school join code is ready to share.", "success")
+                return redirect(url_for("schools"))
+            if action == "payment":
+                tier = request.form.get("subscription_tier", "")
+                method = request.form.get("method", "")
+                transaction_code = request.form.get("transaction_code", "").strip().upper()
+                if tier not in SCHOOL_TIERS or tier == "Starter School":
+                    flash("Choose a paid school tier.", "error")
+                    return redirect(url_for("schools"))
+                if method not in {"M-Pesa", "Card"}:
+                    flash("Choose M-Pesa or card checkout.", "error")
+                    return redirect(url_for("schools"))
+                checkout_url = current_app.config.get("INTASEND_PAYMENT_LINK") if method == "Card" else None
+                if method == "M-Pesa" and not re.fullmatch(r"[A-Z0-9]{8,16}", transaction_code):
+                    flash("Enter the M-Pesa transaction code shown on your receipt.", "error")
+                    return redirect(url_for("schools"))
+                details = SCHOOL_TIERS[tier]
+                payment = SchoolPayment(
+                    school_id=school.id,
+                    subscription_tier=tier,
+                    amount_usd=details["price_usd"],
+                    amount_kes=details["price_kes"],
+                    method=method,
+                    transaction_code=transaction_code or None,
+                    checkout_url=checkout_url,
+                    status="pending" if method == "M-Pesa" else "awaiting_checkout",
+                )
+                db.session.add(payment)
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    flash("That transaction code has already been submitted.", "error")
+                    return redirect(url_for("schools"))
+                if method == "Card" and checkout_url:
+                    return redirect(checkout_url)
+                flash(
+                    "Payment details submitted for admin approval. Paybill 522522 · Account 7971204."
+                    if method == "M-Pesa"
+                    else "Card checkout link is not configured. Contact support to complete payment.",
+                    "success" if method == "M-Pesa" else "error",
+                )
+                return redirect(url_for("schools"))
+            abort(400)
+        payments = (
+            SchoolPayment.query.filter_by(school_id=school.id).order_by(
+                SchoolPayment.created_at.desc()
+            ).all()
+            if school else []
+        )
+        return render_template(
+            "schools.html",
+            school=school,
+            payments=payments,
+            school_tiers=SCHOOL_TIERS,
+            curriculum_options=CURRICULUM_TAXONOMY,
+            intasend_configured=bool(current_app.config.get("INTASEND_PAYMENT_LINK")),
+        )
+
+    @app.post("/schools/join")
+    @roles_required("student", "tutor")
+    def join_school():
+        code = request.form.get("school_code", "").strip().upper()
+        school = School.query.filter_by(code=code, is_active=True).first()
+        if not school:
+            flash("That school join code is invalid or the school is not active.", "error")
+            return redirect(url_for("dashboard") if current_user.role == "student" else url_for("tutor_profile"))
+        if current_user.school_id and current_user.school_id != school.id:
+            flash("Your account is already linked to another school.", "error")
+            return redirect(url_for("dashboard") if current_user.role == "student" else url_for("tutor_profile"))
+        if current_user.role == "student":
+            count = User.query.filter_by(school_id=school.id, role="student").count()
+            if current_user.school_id is None and count >= school.student_limit:
+                flash("This school has reached its current student limit.", "error")
+                return redirect(url_for("dashboard"))
+        class_id = request.form.get("class_id", "").strip()
+        class_name = request.form.get("class_name", "").strip()
+        school_class = None
+        if class_id:
+            school_class = SchoolClass.query.filter_by(
+                id=int(class_id) if class_id.isdigit() else -1,
+                school_id=school.id,
+            ).first()
+            if not school_class:
+                abort(400)
+        elif class_name:
+            school_class = SchoolClass.query.filter_by(
+                school_id=school.id, name=class_name
+            ).first()
+            if not school_class:
+                flash("That class or stream was not found in your school.", "error")
+                return redirect(url_for("dashboard") if current_user.role == "student" else url_for("tutor_profile"))
+        current_user.school_id = school.id
+        current_user.class_stream = school_class.name if school_class else None
+        db.session.commit()
+        flash(f"You joined {school.name}.", "success")
+        return redirect(url_for("dashboard") if current_user.role == "student" else url_for("tutor_profile"))
+
+    @app.route("/school-admin", methods=["GET", "POST"])
+    @login_required
+    def school_admin():
+        if current_user.role not in {"school_admin", "tutor"} or not current_user.school_id:
+            abort(403)
+        school = db.session.get(School, current_user.school_id)
+        if not school:
+            abort(404)
+        is_principal = current_user.role == "school_admin"
+        if request.method == "POST":
+            action = request.form.get("action", "")
+            if action == "create_class":
+                if not is_principal:
+                    abort(403)
+                name = request.form.get("name", "").strip()
+                grade = request.form.get("grade", "").strip()
+                curriculum = request.form.get("curriculum", "")
+                teacher_value = request.form.get("teacher_id", "")
+                teacher = None
+                if teacher_value:
+                    teacher = User.query.filter_by(
+                        id=int(teacher_value) if teacher_value.isdigit() else -1,
+                        school_id=school.id,
+                        role="tutor",
+                    ).first()
+                    if not teacher:
+                        abort(400)
+                if not name or not grade or curriculum not in {"Cambridge International", "Kenya CBC"}:
+                    flash("Enter a class name, grade and valid curriculum.", "error")
+                    return redirect(url_for("school_admin"))
+                db.session.add(SchoolClass(
+                    school_id=school.id, name=name[:100], grade=grade[:40],
+                    curriculum=curriculum, teacher_id=teacher.id if teacher else None,
+                ))
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    flash("A class with that name already exists in this school.", "error")
+                    return redirect(url_for("school_admin"))
+                flash("Class or stream created.", "success")
+                return redirect(url_for("school_admin"))
+            if action == "assign":
+                class_id = request.form.get("class_id", "")
+                school_class = SchoolClass.query.filter_by(
+                    id=int(class_id) if class_id.isdigit() else -1,
+                    school_id=school.id,
+                ).first_or_404()
+                course_id = request.form.get("course_id", "").strip()
+                course = None
+                if course_id:
+                    course = Course.query.filter(
+                        Course.id == (int(course_id) if course_id.isdigit() else -1),
+                        or_(
+                            Course.school_id == school.id,
+                            and_(Course.school_id.is_(None), Course.is_published.is_(True)),
+                        ),
+                    ).first()
+                    if not course:
+                        abort(400)
+                title = request.form.get("title", "").strip()
+                question_text = request.form.get("question_text", "").strip()
+                questions = []
+                if question_text:
+                    options = [
+                        request.form.get(f"option_{letter.lower()}", "").strip()
+                        for letter in "ABCD"
+                    ]
+                    correct = request.form.get("correct_option", "")
+                    if not all(options) or correct not in {"A", "B", "C", "D"}:
+                        flash("School-created assessments need four options and a correct answer.", "error")
+                        return redirect(url_for("school_admin"))
+                    questions.append({
+                        "question": question_text,
+                        "options": options,
+                        "correct": correct,
+                        "explanation": request.form.get("explanation", "").strip(),
+                    })
+                if not title or (not course and not questions):
+                    flash("Add a title and either choose a library course or create a question.", "error")
+                    return redirect(url_for("school_admin"))
+                due_raw = request.form.get("due_at", "").strip()
+                due_at = None
+                if due_raw:
+                    try:
+                        due_at = datetime.fromisoformat(due_raw)
+                    except ValueError:
+                        flash("Enter a valid due date and time.", "error")
+                        return redirect(url_for("school_admin"))
+                db.session.add(SchoolAssignment(
+                    school_id=school.id,
+                    class_id=school_class.id,
+                    course_id=course.id if course else None,
+                    created_by_id=current_user.id,
+                    title=title[:180],
+                    instructions=request.form.get("instructions", "").strip(),
+                    questions_json=questions,
+                    due_at=due_at,
+                ))
+                db.session.commit()
+                flash("Homework or CBT assessment assigned to the class.", "success")
+                return redirect(url_for("school_admin"))
+            abort(400)
+
+        classes = SchoolClass.query.filter_by(school_id=school.id).order_by(
+            SchoolClass.grade, SchoolClass.name
+        ).all()
+        members = User.query.filter_by(school_id=school.id).order_by(
+            User.role, User.full_name
+        ).all()
+        assignments = SchoolAssignment.query.filter_by(school_id=school.id).order_by(
+            SchoolAssignment.created_at.desc()
+        ).all()
+        courses = Course.query.filter(
+            or_(
+                Course.school_id == school.id,
+                and_(Course.school_id.is_(None), Course.is_published.is_(True)),
+            )
+        ).order_by(Course.curriculum, Course.level, Course.title).all()
+        teachers = [member for member in members if member.role == "tutor"]
+        markbook = {
+            assignment.id: AssignmentSubmission.query.filter_by(
+                assignment_id=assignment.id
+            ).order_by(AssignmentSubmission.submitted_at.desc()).all()
+            for assignment in assignments
+        }
+        return render_template(
+            "school_admin.html",
+            school=school,
+            classes=classes,
+            members=members,
+            assignments=assignments,
+            courses=courses,
+            teachers=teachers,
+            markbook=markbook,
+            is_principal=is_principal,
+        )
+
+    @app.route("/school/assignments/<int:assignment_id>", methods=["GET", "POST"])
+    @roles_required("student")
+    def school_assignment(assignment_id):
+        if not current_user.school_id or not current_user.class_stream:
+            abort(403)
+        assignment = SchoolAssignment.query.filter_by(
+            id=assignment_id, school_id=current_user.school_id
+        ).first_or_404()
+        if assignment.school_class.name != current_user.class_stream:
+            abort(403)
+        submission = AssignmentSubmission.query.filter_by(
+            assignment_id=assignment.id, student_id=current_user.id
+        ).first()
+        if request.method == "POST":
+            if submission:
+                flash("This assessment has already been submitted.", "info")
+                return redirect(url_for("school_assignment", assignment_id=assignment.id))
+            questions = assignment.questions_json or []
+            if not questions:
+                if assignment.course_id:
+                    course = db.session.get(Course, assignment.course_id)
+                    if not course or (course.school_id not in {None, current_user.school_id}):
+                        abort(404)
+                    first_lesson = course.lessons[0] if course.lessons else None
+                    if first_lesson:
+                        if not Enrollment.query.filter_by(
+                            student_id=current_user.id, course_id=course.id
+                        ).first():
+                            db.session.add(Enrollment(
+                                student_id=current_user.id, course_id=course.id
+                            ))
+                            db.session.commit()
+                        return redirect(url_for(
+                            "lesson", course_id=course.id, lesson_id=first_lesson.id
+                        ))
+                abort(400)
+            correct_count = sum(
+                1 for index, question in enumerate(questions)
+                if request.form.get(f"answer_{index}") == question["correct"]
+            )
+            score = round(correct_count * 100 / len(questions), 1)
+            db.session.add(AssignmentSubmission(
+                assignment_id=assignment.id,
+                student_id=current_user.id,
+                score_percent=score,
+            ))
+            db.session.commit()
+            flash(f"Assessment submitted: {score:g}%.", "success")
+            return redirect(url_for("school_assignment", assignment_id=assignment.id))
+        return render_template(
+            "school_assignment.html", assignment=assignment, submission=submission
+        )
+
+    @app.get("/school-report/<int:student_id>")
+    @login_required
+    def school_report(student_id):
+        learner = db.session.get(User, student_id)
+        if not learner:
+            abort(404)
+        school = db.session.get(School, learner.school_id) if learner.school_id else None
+        parent_access = current_user.role == "parent" and learner.parent_id == current_user.id
+        learner_access = current_user.id == learner.id and current_user.role == "student"
+        school_access = (
+            current_user.role in {"school_admin", "tutor"}
+            and current_user.school_id
+            and current_user.school_id == learner.school_id
+        )
+        if not (parent_access or learner_access or school_access or current_user.role == "admin"):
+            abort(403)
+        attempts = ExamAttempt.query.filter_by(student_id=learner.id).order_by(
+            ExamAttempt.completed_at.desc()
+        ).all()
+        submissions = AssignmentSubmission.query.join(SchoolAssignment).filter(
+            AssignmentSubmission.student_id == learner.id,
+            SchoolAssignment.school_id == learner.school_id,
+        ).order_by(AssignmentSubmission.submitted_at.desc()).all()
+        average_score = round(
+            sum(attempt.score_percent for attempt in attempts) / len(attempts), 1
+        ) if attempts else 0
+        return render_template(
+            "school_report.html",
+            learner=learner,
+            school=school,
+            attempts=attempts,
+            submissions=submissions,
+            average_score=average_score,
+        )
+
+    @app.post("/admin/school-payments/<int:payment_id>/approve")
+    @roles_required("admin")
+    def approve_school_payment(payment_id):
+        payment = db.session.get(SchoolPayment, payment_id)
+        if not payment:
+            abort(404)
+        if payment.status not in {"pending", "awaiting_checkout"}:
+            abort(409)
+        school = db.session.get(School, payment.school_id)
+        if not school:
+            abort(404)
+        tier = SCHOOL_TIERS[payment.subscription_tier]
+        school.subscription_tier = payment.subscription_tier
+        school.student_limit = tier["student_limit"]
+        school.is_active = True
+        payment.status = "approved"
+        payment.reviewed_at = datetime.now(timezone.utc)
+        payment.reviewer_id = current_user.id
+        db.session.commit()
+        flash(f"{school.name} is active on {school.subscription_tier}.", "success")
+        return redirect(url_for("admin_dashboard"))
+
+    @app.post("/admin/tutor-payouts/<int:payout_id>/approve")
+    @roles_required("admin")
+    def approve_tutor_payout(payout_id):
+        payout = db.session.get(TutorPayout, payout_id)
+        if not payout:
+            abort(404)
+        if payout.status != "pending":
+            abort(409)
+        payout.status = "paid"
+        payout.processed_at = datetime.now(timezone.utc)
+        db.session.commit()
+        flash("Tutor payout marked as paid.", "success")
+        return redirect(url_for("admin_dashboard"))
+
     @app.get("/admin")
     @roles_required("admin")
     def admin_dashboard():
         return redirect(url_for("admin_courses"))
 
+    @app.get("/admin/approvals")
+    @roles_required("admin")
+    def admin_approvals():
+        school_payments = SchoolPayment.query.filter(
+            SchoolPayment.status.in_(["pending", "awaiting_checkout"])
+        ).order_by(SchoolPayment.created_at).all()
+        tutor_payouts = TutorPayout.query.filter_by(status="pending").order_by(
+            TutorPayout.requested_at
+        ).all()
+        return render_template(
+            "admin_approvals.html",
+            school_payments=school_payments,
+            tutor_payouts=tutor_payouts,
+        )
+
     @app.route("/examinations")
     @app.route("/exams")
     def examinations():
-        seed_curriculum_data()
         courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         return render_template("examinations.html", courses=courses)
 
     @app.route("/tutors")
     def tutors():
-        seed_curriculum_data()
         available_tutors = Tutor.query.filter_by(verified=True, is_available=True).order_by(
             Tutor.full_name
         ).all()
+        group_sessions = TutorGroupSession.query.join(Tutor).filter(
+            TutorGroupSession.status == "open",
+            Tutor.is_available.is_(True),
+            Tutor.verified.is_(True),
+            TutorGroupSession.scheduled_utc >= datetime.now(timezone.utc).replace(tzinfo=None),
+        ).order_by(TutorGroupSession.scheduled_utc).all()
+        group_sessions = [
+            group for group in group_sessions
+            if len([booking for booking in group.bookings if booking.status == "confirmed"])
+            < group.capacity
+        ]
         children = current_user.children if current_user.is_authenticated and current_user.role == "parent" else []
         upcoming_bookings = []
+        upcoming_group_bookings = []
         if current_user.is_authenticated:
             student_ids = [current_user.id, *[child.id for child in children]]
             upcoming_bookings = TuitionBooking.query.filter(
@@ -572,14 +1976,21 @@ def create_app(test_config=None):
                 TuitionBooking.status == "confirmed",
                 TuitionBooking.scheduled_utc >= datetime.now(timezone.utc).replace(tzinfo=None),
             ).order_by(TuitionBooking.scheduled_utc).all()
+            upcoming_group_bookings = GroupTuitionBooking.query.join(
+                TutorGroupSession
+            ).filter(
+                GroupTuitionBooking.student_id.in_(student_ids),
+                GroupTuitionBooking.status == "confirmed",
+                TutorGroupSession.scheduled_utc >= datetime.now(timezone.utc).replace(tzinfo=None),
+            ).order_by(TutorGroupSession.scheduled_utc).all()
         return render_template(
             "tutors.html", tutors=available_tutors, children=children,
-            upcoming_bookings=upcoming_bookings,
+            upcoming_bookings=upcoming_bookings, group_sessions=group_sessions,
+            upcoming_group_bookings=upcoming_group_bookings,
         )
 
     @app.route("/practice", methods=["GET", "POST"])
     def free_practice():
-        seed_curriculum_data()
         valid_curricula = {"Cambridge International", "Kenya CBC"}
         result = None
         curriculum = (
@@ -754,6 +2165,60 @@ def create_app(test_config=None):
         flash(f"Your session with {tutor.full_name} is confirmed.", "success")
         return redirect(url_for("tutors"))
 
+    @app.post("/tutors/group/<int:group_session_id>/book")
+    @login_required
+    def book_group_tuition(group_session_id):
+        if current_user.role not in {"student", "parent"}:
+            abort(403)
+        group_session = db.session.execute(
+            db.select(TutorGroupSession)
+            .where(TutorGroupSession.id == group_session_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if not group_session or group_session.status != "open":
+            abort(404)
+        student = current_user
+        if current_user.role == "parent":
+            student = User.query.filter_by(
+                id=request.form.get("student_id", type=int),
+                parent_id=current_user.id,
+                role="student",
+            ).first()
+            if student is None:
+                flash("Choose a learner linked to your parent account.", "error")
+                return redirect(url_for("tutors"))
+        zone_name = request.form.get("student_timezone", "")
+        if zone_name not in STUDENT_TIMEZONES:
+            flash("Choose a valid time zone.", "error")
+            return redirect(url_for("tutors"))
+        if group_session.scheduled_utc <= datetime.now(timezone.utc).replace(tzinfo=None):
+            flash("This group session has already started.", "error")
+            return redirect(url_for("tutors"))
+        if GroupTuitionBooking.query.filter_by(
+            group_session_id=group_session.id, student_id=student.id
+        ).first():
+            flash("This learner already has a place in that group session.", "info")
+            return redirect(url_for("tutors"))
+        booking_count = GroupTuitionBooking.query.filter_by(
+            group_session_id=group_session.id, status="confirmed"
+        ).count()
+        if booking_count >= group_session.capacity:
+            flash("This group session is full. Choose another available session.", "error")
+            return redirect(url_for("tutors"))
+        db.session.add(GroupTuitionBooking(
+            group_session_id=group_session.id,
+            student_id=student.id,
+            student_timezone=zone_name,
+        ))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash("That learner already has a place in this group session.", "error")
+            return redirect(url_for("tutors"))
+        flash(f"Your place in {group_session.subject} group tuition is confirmed.", "success")
+        return redirect(url_for("tutors"))
+
     def save_course(form, creator):
         title = form.get("title", "").strip()
         curriculum = form.get("curriculum", "")
@@ -763,6 +2228,10 @@ def create_app(test_config=None):
             raise ValueError("Course title, level and subject are required.")
         if curriculum not in {"Cambridge International", "Kenya CBC"}:
             raise ValueError("Choose Cambridge International or Kenya CBC.")
+        academic_band = form.get("academic_band", "").strip()
+        if academic_band and academic_band not in CURRICULUM_TAXONOMY[curriculum]:
+            raise ValueError("Choose an academic band that matches the selected curriculum.")
+        academic_band = academic_band or infer_academic_band(curriculum, level) or level
         try:
             price_usd = Decimal(form.get("price_usd", "0"))
             price_kes = Decimal(form.get("price_kes", "0"))
@@ -779,6 +2248,8 @@ def create_app(test_config=None):
             price_kes=price_kes,
             is_published=creator.role == "admin" and form.get("is_published") == "on",
             created_by_id=creator.id,
+            school_id=creator.school_id if creator.role == "tutor" else None,
+            academic_band=academic_band[:100],
         )
         db.session.add(course)
         db.session.commit()
@@ -804,7 +2275,10 @@ def create_app(test_config=None):
                 flash(f"{course.title} is ready for content.", "success")
                 return redirect(url_for("admin_courses"))
         courses = Course.query.order_by(Course.title).all()
-        return render_template("course_builder.html", courses=courses, builder_role="admin")
+        return render_template(
+            "course_builder.html", courses=courses, builder_role="admin",
+            taxonomy=CURRICULUM_TAXONOMY,
+        )
 
     @app.post("/admin/courses/<int:course_id>/publish")
     @roles_required("admin")
@@ -832,7 +2306,8 @@ def create_app(test_config=None):
         if current_user.role == "tutor":
             query = query.filter_by(created_by_id=current_user.id)
         return render_template(
-            "course_builder.html", courses=query.all(), builder_role="tutor"
+            "course_builder.html", courses=query.all(), builder_role="tutor",
+            taxonomy=CURRICULUM_TAXONOMY,
         )
 
     @app.route("/tutor/profile", methods=["GET", "POST"])
@@ -851,7 +2326,16 @@ def create_app(test_config=None):
             try:
                 rate_usd = Decimal(request.form.get("hourly_rate_usd", "0"))
                 rate_kes = Decimal(request.form.get("hourly_rate_kes", "0"))
-                if not rate_usd.is_finite() or not rate_kes.is_finite() or rate_usd < 0 or rate_kes < 0:
+                group_rate_usd = Decimal(
+                    request.form.get("group_rate_usd", str(profile.group_rate_usd))
+                )
+                group_rate_kes = Decimal(
+                    request.form.get("group_rate_kes", str(profile.group_rate_kes))
+                )
+                if any(
+                    not rate.is_finite() or rate < 0
+                    for rate in (rate_usd, rate_kes, group_rate_usd, group_rate_kes)
+                ):
                     raise InvalidOperation
             except (InvalidOperation, ValueError):
                 flash("Enter valid, non-negative tutor rates.", "error")
@@ -878,6 +2362,8 @@ def create_app(test_config=None):
             profile.subjects = subjects
             profile.hourly_rate_usd = rate_usd
             profile.hourly_rate_kes = rate_kes
+            profile.group_rate_usd = group_rate_usd
+            profile.group_rate_kes = group_rate_kes
             profile.timezone = request.form.get("timezone", "Africa/Nairobi")
             if profile.timezone not in STUDENT_TIMEZONES:
                 flash("Choose a valid tutor time zone.", "error")
@@ -1115,6 +2601,14 @@ def create_app(test_config=None):
                 login_user(user)
                 if user.role == "parent":
                     return redirect(url_for("parent_report"))
+                if user.role == "school_admin":
+                    return redirect(url_for("school_admin"))
+                if user.role == "tutor":
+                    return redirect(url_for("tutor_studio") if Tutor.query.filter_by(
+                        user_id=user.id, verified=True
+                    ).first() else url_for("tutor_profile"))
+                if user.role == "admin":
+                    return redirect(url_for("admin_courses"))
                 next_url = request.args.get("next", "")
                 if next_url.startswith("/") and not next_url.startswith("//"):
                     return redirect(next_url)
@@ -1189,7 +2683,9 @@ def create_app(test_config=None):
 
     @app.get("/pricing")
     def pricing():
-        return render_template("pricing.html", plans=PLANS)
+        return render_template(
+            "pricing.html", plans=PLANS, school_tiers=SCHOOL_TIERS
+        )
 
     @app.route("/subscribe", methods=["GET", "POST"])
     @login_required
@@ -1659,9 +3155,15 @@ def create_app(test_config=None):
             "users": {
                 "study_streak_days": "INTEGER NOT NULL DEFAULT 0",
                 "student_link_code": "VARCHAR(64)",
+                "school_id": "INTEGER REFERENCES schools(id)",
+                "class_stream": "VARCHAR(100)",
             },
             "exam_attempts": {"lesson_id": "INTEGER"},
-            "courses": {"created_by_id": "INTEGER REFERENCES users(id)"},
+            "courses": {
+                "created_by_id": "INTEGER REFERENCES users(id)",
+                "school_id": "INTEGER REFERENCES schools(id)",
+                "academic_band": "VARCHAR(100)",
+            },
             "lessons": {
                 "pdf_data": binary_type,
                 "pdf_filename": "VARCHAR(255)",
@@ -1673,12 +3175,18 @@ def create_app(test_config=None):
                 "rating": "FLOAT NOT NULL DEFAULT 4.8",
                 "review_count": "INTEGER NOT NULL DEFAULT 0",
                 "availability_summary": "VARCHAR(255) NOT NULL DEFAULT ''",
+                "payout_method": "VARCHAR(20) NOT NULL DEFAULT 'M-Pesa'",
+                "payout_account": "VARCHAR(160)",
+                "group_rate_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
+                "group_rate_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
             },
             "subscriptions": {
                 "plan_key": "VARCHAR(40) NOT NULL DEFAULT 'basic'",
                 "amount_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
                 "amount_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
             },
+            "resource_items": {"practice_json": "JSON"},
+            "school_assignments": {"questions_json": "JSON NOT NULL DEFAULT '[]'"},
         }
         with db.engine.begin() as connection:
             for table, columns in additions.items():
@@ -2631,6 +4139,8 @@ SEEDED_TUTORS = [
         "subjects": ["Mathematics", "Combined Science"],
         "usd": 25,
         "kes": 3200,
+        "group_usd": 12,
+        "group_kes": 1500,
         "timezone": "Africa/Nairobi",
         "availability": "Mon–Thu · 16:00–19:00 EAT",
         "rating": 4.9,
@@ -2645,6 +4155,8 @@ SEEDED_TUTORS = [
         "subjects": ["English", "Mathematics"],
         "usd": 20,
         "kes": 2600,
+        "group_usd": 10,
+        "group_kes": 1300,
         "timezone": "Europe/London",
         "availability": "Tue–Sat · 17:00–20:00 GMT/BST",
         "rating": 4.8,
@@ -2659,6 +4171,8 @@ SEEDED_TUTORS = [
         "subjects": ["Integrated Science", "Biology"],
         "usd": 28,
         "kes": 3600,
+        "group_usd": 14,
+        "group_kes": 1800,
         "timezone": "America/New_York",
         "availability": "Mon–Fri · 16:00–19:00 EST",
         "rating": 4.9,
@@ -2673,12 +4187,198 @@ SEEDED_TUTORS = [
         "subjects": ["Mathematics", "Pre-Technical Studies"],
         "usd": 22,
         "kes": 2850,
+        "group_usd": 11,
+        "group_kes": 1450,
         "timezone": "Asia/Dubai",
         "availability": "Sun–Thu · 16:00–19:00 GST",
         "rating": 4.7,
         "reviews": 19,
     },
 ]
+
+
+def seed_resource_library_data():
+    """Create a broad, free-first resource shelf across the curriculum taxonomy."""
+    if db.engine.dialect.name == "postgresql":
+        db.session.execute(text("SELECT pg_advisory_xact_lock(734829105)"))
+    existing_keys = {
+        (
+            row.curriculum, row.level, row.subject, row.resource_type, row.title,
+            row.course_id, row.lesson_id,
+        )
+        for row in ResourceItem.query.with_entities(
+            ResourceItem.curriculum, ResourceItem.level, ResourceItem.subject,
+            ResourceItem.resource_type, ResourceItem.title, ResourceItem.course_id,
+            ResourceItem.lesson_id,
+        ).all()
+    }
+    new_items = []
+
+    def add_resource(
+        *, curriculum, level, subject, title, resource_type, description,
+        content_html="", video_url=None, practice_json=None, course_id=None,
+        lesson_id=None, is_free=True, pdf_filename=None,
+    ):
+        key = (
+            curriculum, level, subject, resource_type, title, course_id, lesson_id,
+        )
+        if key in existing_keys:
+            return
+        existing_keys.add(key)
+        new_items.append(ResourceItem(
+            curriculum=curriculum,
+            level=level,
+            subject=subject,
+            title=title,
+            resource_type=resource_type,
+            description=description,
+            content_html=content_html,
+            video_url=video_url,
+            practice_json=practice_json,
+            course_id=course_id,
+            lesson_id=lesson_id,
+            is_free=is_free,
+            is_published=True,
+            pdf_filename=pdf_filename,
+        ))
+
+    for curriculum, bands in CURRICULUM_TAXONOMY.items():
+        for level, subjects in bands.items():
+            for subject in subjects:
+                starter = RESOURCE_STARTERS[subject]
+                example_html = f"<p><strong>Worked example:</strong> {escape(starter['example'])}</p>"
+                notes_html = (
+                    f"<p>{escape(starter['notes'])}</p>{example_html}"
+                    f"<p><strong>Study habit:</strong> Write the key idea in your own words, "
+                    "try the short drill, and explain why your answer fits the evidence.</p>"
+                )
+                search = quote_plus(f"{curriculum} {level} {subject} lesson")
+                practice = {
+                    "question": starter["question"][0],
+                    "options": list(starter["question"][1]),
+                    "correct": starter["question"][2],
+                    "explanation": starter["question"][3],
+                }
+                add_resource(
+                    curriculum=curriculum, level=level, subject=subject,
+                    title=f"Free {subject} starter notes",
+                    resource_type="study_notes",
+                    description=f"Sample notes and a worked example for {level}.",
+                    content_html=notes_html,
+                )
+                add_resource(
+                    curriculum=curriculum, level=level, subject=subject,
+                    title=f"{subject} video tutorial collection",
+                    resource_type="video_tutorial",
+                    description="Free teacher-led tutorial search for this curriculum and level.",
+                    content_html=(
+                        f"<p>Use this curated search to explore short {escape(subject)} "
+                        f"tutorials for {escape(level)}. Check the teacher and topic before "
+                        "using a video as revision.</p>"
+                    ),
+                    video_url=f"https://www.youtube.com/results?search_query={search}",
+                )
+                add_resource(
+                    curriculum=curriculum, level=level, subject=subject,
+                    title=f"{subject} 5-minute topical drill",
+                    resource_type="topical_test",
+                    description="A quick original multiple-choice practice question with instant feedback.",
+                    content_html="<p>Choose an answer to check your understanding.</p>",
+                    practice_json=practice,
+                )
+                add_resource(
+                    curriculum=curriculum, level=level, subject=subject,
+                    title=f"Original {subject} past-paper preview",
+                    resource_type="past_paper",
+                    description="An original exam-style sample with a worked marking note.",
+                    content_html=(
+                        f"<p><strong>Sample question:</strong> {escape(starter['question'][0])}</p>"
+                        f"<p><strong>Marking note:</strong> {escape(starter['question'][3])}</p>"
+                    ),
+                    pdf_filename=secure_filename(f"{level}-{subject}-sample.pdf"),
+                )
+                add_resource(
+                    curriculum=curriculum, level=level, subject=subject,
+                    title=f"Full {subject} past-paper bundle & marking scheme",
+                    resource_type="past_paper",
+                    description="Full-length original practice papers and worked marking guides.",
+                    content_html=(
+                        "<p>Includes complete original practice papers, topic checklists "
+                        "and step-by-step marking guidance.</p>"
+                    ),
+                    is_free=False,
+                    pdf_filename=secure_filename(f"{level}-{subject}-full-pack.pdf"),
+                )
+
+    for course in Course.query.filter_by(is_published=True).all():
+        for lesson in course.lessons:
+            first_question = QuizQuestion.query.filter_by(
+                course_id=course.id, lesson_id=lesson.id
+            ).order_by(QuizQuestion.id).first()
+            search = quote_plus(
+                f"{course.curriculum} {course.level} {course.subject} {lesson.title}"
+            )
+            lesson_notes = lesson.notes_html + lesson.examples_html
+            add_resource(
+                curriculum=course.curriculum, level=course.level, subject=course.subject,
+                title=f"{lesson.title} — study notes",
+                resource_type="study_notes",
+                description=f"Free sample notes and worked examples from {course.title}.",
+                content_html=lesson_notes,
+                course_id=course.id, lesson_id=lesson.id,
+            )
+            add_resource(
+                curriculum=course.curriculum, level=course.level, subject=course.subject,
+                title=f"{lesson.title} — video tutorial",
+                resource_type="video_tutorial",
+                description="Free topic-specific video tutorials.",
+                content_html="<p>Open the curated video search in a new tab.</p>",
+                video_url=f"https://www.youtube.com/results?search_query={search}",
+                course_id=course.id, lesson_id=lesson.id,
+            )
+            practice = None
+            if first_question:
+                practice = {
+                    "question": first_question.question_text,
+                    "options": [
+                        first_question.option_a, first_question.option_b,
+                        first_question.option_c, first_question.option_d,
+                    ],
+                    "correct": first_question.correct_option,
+                    "explanation": first_question.explanation,
+                }
+            add_resource(
+                curriculum=course.curriculum, level=course.level, subject=course.subject,
+                title=f"{lesson.title} — topical test",
+                resource_type="topical_test",
+                description="Free short quiz with a worked explanation.",
+                content_html="<p>Try a question and check your reasoning.</p>",
+                practice_json=practice,
+                course_id=course.id, lesson_id=lesson.id,
+            )
+            add_resource(
+                curriculum=course.curriculum, level=course.level, subject=course.subject,
+                title=f"{lesson.title} — past-paper preview",
+                resource_type="past_paper",
+                description="Free original exam-style sample and marking walkthrough.",
+                content_html=lesson.examples_html,
+                course_id=course.id, lesson_id=lesson.id,
+                pdf_filename=secure_filename(f"{lesson.title}-preview.pdf"),
+            )
+        add_resource(
+            curriculum=course.curriculum, level=course.level, subject=course.subject,
+            title=f"{course.title} — complete past-paper bundle",
+            resource_type="past_paper",
+            description="Full mock-paper bank, printable answer booklets and worked marking schemes.",
+            content_html="<p>Upgrade to unlock the full downloadable past-paper bundle.</p>",
+            course_id=course.id,
+            is_free=False,
+            pdf_filename=secure_filename(f"{course.title}-full-past-papers.pdf"),
+        )
+
+    if new_items:
+        db.session.add_all(new_items)
+        db.session.commit()
 
 
 def seed_curriculum_data():
@@ -2702,6 +4402,7 @@ def seed_curriculum_data():
                 title=spec["title"],
                 curriculum=spec["curriculum"],
                 level=spec["level"],
+                academic_band=infer_academic_band(spec["curriculum"], spec["level"]),
                 subject=spec["subject"],
                 price_usd=spec["price_usd"],
                 price_kes=spec["price_kes"],
@@ -2710,6 +4411,7 @@ def seed_curriculum_data():
             db.session.add(course)
             db.session.flush()
         course.level = spec["level"]
+        course.academic_band = infer_academic_band(spec["curriculum"], spec["level"])
         course.subject = spec["subject"]
         course.price_usd = spec["price_usd"]
         course.price_kes = spec["price_kes"]
@@ -2787,6 +4489,8 @@ def seed_curriculum_data():
                 subjects=tutor_spec["subjects"],
                 hourly_rate_usd=tutor_spec["usd"],
                 hourly_rate_kes=tutor_spec["kes"],
+                group_rate_usd=tutor_spec["group_usd"],
+                group_rate_kes=tutor_spec["group_kes"],
                 timezone=tutor_spec["timezone"],
                 rating=tutor_spec["rating"],
                 review_count=tutor_spec["reviews"],
@@ -2802,6 +4506,8 @@ def seed_curriculum_data():
             )
             tutor.rating = tutor.rating or tutor_spec["rating"]
             tutor.review_count = tutor.review_count or tutor_spec["reviews"]
+            tutor.group_rate_usd = tutor.group_rate_usd or tutor_spec["group_usd"]
+            tutor.group_rate_kes = tutor.group_rate_kes or tutor_spec["group_kes"]
             tutor.availability_summary = (
                 tutor.availability_summary or tutor_spec["availability"]
             )
@@ -2813,6 +4519,7 @@ def seed_curriculum_data():
                     tutor.user_id = associated_user.id
 
     db.session.commit()
+    seed_resource_library_data()
 
 
 def seed_catalog_courses():

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ assignment.title }}{% endblock %}
+{% block content %}
+<section class="school-assignment-page">
+  <article class="panel school-assignment-detail"><span class="eyebrow dark-eyebrow">{{ assignment.school.name }} · {{ assignment.school_class.name }}</span><h1>{{ assignment.title }}</h1><p>{{ assignment.instructions }}</p>{% if assignment.due_at %}<small>Due {{ assignment.due_at.strftime('%b %d, %Y %H:%M') }}</small>{% endif %}
+    {% if submission %}<div class="assignment-result"><strong>Submitted · {{ submission.score_percent if submission.score_percent is not none else '—' }}%</strong><p>Your teacher can see this result in the class markbook.</p></div>
+    {% elif assignment.questions_json %}
+      <form method="post" class="school-quiz-form">{% for question in assignment.questions_json %}{% set question_index = loop.index0 %}<fieldset><legend>{{ loop.index }}. {{ question.question }}</legend>{% for option in question.options %}<label><input type="radio" name="answer_{{ question_index }}" value="{{ 'ABCD'[loop.index0] }}" required><span>{{ 'ABCD'[loop.index0] }}. {{ option }}</span></label>{% endfor %}</fieldset>{% endfor %}<button class="button button-green">Submit assessment</button></form>
+    {% elif assignment.course %}<div class="assignment-course-link"><strong>{{ assignment.course.title }}</strong><p>Start the assigned learning content. Your school access is checked when you open the course.</p><form method="post"><button class="button button-green">Start assignment →</button></form></div>
+    {% else %}<p>This assignment is ready for your class.</p>{% endif %}
+  </article>
+</section>
+{% endblock %}

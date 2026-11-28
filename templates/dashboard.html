@@ -77,7 +77,7 @@
       {% else %}
         <div class="empty-state"><h3>Your next big thing is out there.</h3><p>Explore a course and start learning today.</p><a class="button button-green" href="{{ url_for('course_catalog') }}">Browse subjects</a></div>
       {% endfor %}
-      {% if available_courses %}<div class="available-courses"><h3>Discover a course</h3><div class="discover-grid">{% for course in available_courses if course not in courses %}<article><div><strong>{{ course.title }}</strong><small>{{ course.curriculum }} · {{ course.level }}</small></div><form method="post" action="{{ url_for('enroll', course_id=course.id) }}"><button class="button button-outline button-small">Enroll</button></form></article>{% endfor %}</div></div>{% endif %}
+      {% if available_courses %}<div class="available-courses"><h3>Start Revising Free</h3><div class="discover-grid">{% for course in available_courses if course not in courses %}<article><div><strong>{{ course.title }}</strong><small>{{ course.curriculum }} · {{ course.level }}</small><span class="free-preview-line">Free Notes · Video Tutorial · Practice Drill</span></div><form method="post" action="{{ url_for('enroll', course_id=course.id) }}"><button class="button button-outline button-small">Start free</button></form></article>{% endfor %}</div></div>{% endif %}
     </section>
 
     <section class="panel revise-panel">
@@ -114,6 +114,19 @@
         <small>They can link your learning progress to their account.</small>
         <code>{{ current_user.student_link_code }}</code>
         <form method="post" action="{{ url_for('regenerate_student_link_code') }}"><button class="button button-outline button-small">Generate new code</button></form>
+      </section>
+    {% endif %}
+    {% if current_user.school_id %}
+      <section class="panel learner-link-card">
+        <span class="eyebrow dark-eyebrow">SCHOOL LEARNING</span>
+        <strong>{{ current_user.school.name }}{% if current_user.class_stream %} · {{ current_user.class_stream }}{% endif %}</strong>
+        <a class="button button-outline button-small" href="{{ url_for('school_report', student_id=current_user.id) }}">View term report</a>
+      </section>
+    {% else %}
+      <section class="panel school-join-card">
+        <span class="eyebrow dark-eyebrow">JOIN YOUR SCHOOL</span>
+        <strong>Have a school join code?</strong>
+        <form method="post" action="{{ url_for('join_school') }}"><label><span class="sr-only">School join code</span><input name="school_code" required maxlength="32" placeholder="Enter school code"><input name="class_name" maxlength="100" placeholder="Class / stream (optional)"><button class="button button-outline button-small">Join school</button></label></form>
       </section>
     {% endif %}
     <section class="panel support-panel">

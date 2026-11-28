@@ -7,7 +7,7 @@
     <span class="eyebrow"><span class="eyebrow-dot"></span> A brighter way to learn</span>
     <h1>Learn. Practise.<br><span>Prepare. Succeed.</span></h1>
     <p class="hero-lede">Personalised learning for every learner. Build confidence, master your subjects and make your next big step count.</p>
-    <div class="hero-actions"><a class="button button-gold" href="{{ url_for('signup') }}">Start learning <span>→</span></a><a class="text-link light" href="#courses">Explore courses <span>↓</span></a></div>
+    <div class="hero-actions"><a class="button button-gold" href="{{ url_for('resource_library') }}">Start revising free <span>→</span></a><a class="text-link light" href="#courses">Explore courses <span>↓</span></a></div>
     <div class="hero-proof"><div class="proof-avatars"><span>A</span><span>J</span><span>M</span></div><div><strong>Learning without borders</strong><small>At home in Kenya, connected worldwide</small></div></div>
   </div>
   {% include "dashboard_preview.html" %}
@@ -32,14 +32,14 @@
           <span class="course-level">{{ course.level }}</span>
           <h3>{{ course.title }}</h3>
           <p>{{ course.subject }} <span>·</span> {{ course.lessons|length }} learning module{{ '' if course.lessons|length == 1 else 's' }}</p>
-          <div class="course-bottom"><strong>${{ '%.0f'|format(course.price_usd) }} USD <small>· KES {{ '%.0f'|format(course.price_kes) }}</small></strong></div>
-          {% if course.lessons %}<a class="course-preview-link" href="{{ url_for('preview_lesson', course_id=course.id, lesson_id=course.lessons[0].id) }}">Free lesson preview <span>→</span></a>{% endif %}
+          <div class="free-resource-chips"><span>Free Notes</span><span>Video Tutorial</span><span>5-Min Drill</span><span>Past Paper Preview</span></div>
+          <a class="course-preview-link" href="{{ url_for('resource_library', curriculum=course.curriculum) }}">Start Revising Free <span>→</span></a>
         </div>
       </article>
     {% else %}<p class="empty-note">Courses are being prepared. Check back soon.</p>{% endfor %}
   </div>
 </section>
-<section class="pricing-strip" id="pricing"><div><span class="eyebrow dark-eyebrow">SIMPLE, FLEXIBLE LEARNING</span><h2>A plan for every learner.</h2><p>Start with a Basic plan, or add live one-to-one tuition for extra support.</p></div><div class="pricing-options"><div><span>SELF-PACED</span><strong>Basic plan</strong><small>Course notes, practice and progress tracking</small></div><div class="pricing-featured"><span>LIVE TUITION</span><strong>Diaspora Tuition Plan</strong><small>Flexible tutor sessions, wherever you are</small><a class="text-link" href="{{ url_for('tutors') }}">Meet our tutors →</a></div></div></section>
+<section class="pricing-strip" id="pricing"><div><span class="eyebrow dark-eyebrow">SIMPLE, FLEXIBLE LEARNING</span><h2>A plan for every learner.</h2><p>Start with free learning resources, then choose individual, diaspora or school support when you need more.</p><a class="text-link" href="{{ url_for('pricing') }}">Compare learning plans →</a></div><div class="pricing-options"><div><span>SELF-PACED</span><strong>Individual plans</strong><small>Structured revision and exam preparation</small></div><div class="pricing-featured"><span>FOR SCHOOLS</span><strong>School workspaces</strong><small>Classes, assignments and parent reports</small><a class="text-link" href="{{ url_for('schools') }}">Explore schools →</a></div></div></section>
 <section class="about-strip" id="about"><div><span class="eyebrow dark-eyebrow">LEARN WITH PURPOSE</span><h2>Rooted in Kenya.<br>Ready for the world.</h2></div><p>Elite Revision brings Cambridge International and Kenya CBC learning together in one welcoming place. Learners at home and abroad can practise, prepare for exams, and connect with verified tutors across time zones.</p></section>
 <section class="bottom-cta" id="build-plan"><div><span class="eyebrow">YOUR NEXT CHAPTER STARTS HERE</span><h2>Ready to make learning<br>feel like your superpower?</h2></div><a class="button button-gold" href="{{ url_for('signup') }}">Let’s get started <span>→</span></a></section>
 {% endblock %}

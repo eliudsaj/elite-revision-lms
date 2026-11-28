@@ -38,6 +38,42 @@ document.addEventListener("DOMContentLoaded", () => {
     updatePaymentFields();
   }
 
+  const studioType = document.querySelector("#studio-resource-type");
+  if (studioType) {
+    const typeFields = [...document.querySelectorAll(".studio-type-fields")];
+    const requiredByType = {
+      study_notes: ["notes_html"],
+      video_tutorial: ["video_url"],
+      topical_test: ["question_text", "option_a", "option_b", "option_c", "option_d", "correct_option"],
+      past_paper: ["pdf_file"],
+    };
+    const updateStudioFields = () => {
+      const activeType = studioType.value;
+      typeFields.forEach((group) => {
+        const active = group.dataset.studioType === activeType;
+        group.hidden = !active;
+        group.querySelectorAll("input,select,textarea").forEach((input) => {
+          input.required = active && requiredByType[activeType]?.includes(input.name);
+        });
+      });
+    };
+    studioType.addEventListener("change", updateStudioFields);
+    updateStudioFields();
+  }
+
+  const schoolPaymentMethod = document.querySelector("#school-payment-method");
+  if (schoolPaymentMethod) {
+    const mpesaField = document.querySelector(".school-mpesa-code");
+    const mpesaCode = mpesaField.querySelector("input");
+    const updateSchoolPaymentFields = () => {
+      const mpesa = schoolPaymentMethod.value === "M-Pesa";
+      mpesaField.hidden = !mpesa;
+      mpesaCode.required = mpesa;
+    };
+    schoolPaymentMethod.addEventListener("change", updateSchoolPaymentFields);
+    updateSchoolPaymentFields();
+  }
+
   const menuButton = document.querySelector(".menu-toggle");
   const nav = document.querySelector(".main-nav");
   if (menuButton && nav) {

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Tutor & creator studio{% endblock %}
+{% block content %}
+<section class="builder-page studio-page">
+  <header class="builder-heading"><div><span class="eyebrow dark-eyebrow">VERIFIED EDUCATOR WORKSPACE</span><h1>Tutor & content creator studio</h1><p>Publish useful revision materials, manage tuition and track your educator ledger.</p></div><span class="profile-verification is-published">✓ Verified tutor</span></header>
+  <div class="studio-metrics">
+    <article class="panel"><span>Material views</span><strong>{{ earnings.views }}</strong></article>
+    <article class="panel"><span>Completions</span><strong>{{ earnings.completions }}</strong></article>
+    <article class="panel"><span>Completed tuition</span><strong>{{ earnings.sessions }}</strong></article>
+    <article class="panel"><span>Available balance</span><strong>${{ '%.2f'|format(earnings.available_usd) }} <small>· KES {{ '%.0f'|format(earnings.available_kes) }}</small></strong></article>
+  </div>
+  <section class="panel studio-publish-panel">
+    <div class="panel-heading"><div><h2>Publish learning material</h2><p>Share original notes, video tutorials, topical tests and marked-paper resources.</p></div></div>
+    <form method="post" class="studio-publish-form" enctype="multipart/form-data">
+      <input type="hidden" name="action" value="publish">
+      <div class="builder-fields">
+        <label>Material title<input name="title" maxlength="180" required></label>
+        <label>Material type<select name="resource_type" id="studio-resource-type">{% for key, label in resource_types.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <label>Curriculum<select name="curriculum" required>{% for curriculum in taxonomy %}<option value="{{ curriculum }}">{{ curriculum }}</option>{% endfor %}</select></label>
+        <label>Grade / stage<input name="level" maxlength="100" placeholder="e.g. Grade 8 or IGCSE Year 10" required></label>
+        <label>Subject<select name="subject" required>{% for curriculum, bands in taxonomy.items() %}{% for band, subjects in bands.items() %}{% for subject in subjects %}<option value="{{ subject }}">{{ subject }}</option>{% endfor %}{% endfor %}{% endfor %}</select></label>
+        <label class="builder-wide">Short description<textarea name="description" rows="2" maxlength="500"></textarea></label>
+        <div class="builder-wide studio-type-fields" data-studio-type="study_notes">
+          <label>Study notes<textarea name="content_html" rows="6" placeholder="Use simple paragraphs. Basic safe formatting is supported."></textarea></label>
+          <label>Worked example<textarea name="worked_example" rows="4"></textarea></label>
+        </div>
+        <div class="builder-wide studio-type-fields" data-studio-type="video_tutorial" hidden>
+          <label>Direct video link<input name="video_url" placeholder="YouTube, Vimeo or HTTPS MP4"></label>
+          <small class="muted-copy">Direct video links are embedded using a privacy-enhanced player.</small>
+          <label>Learning context<textarea name="video_context" rows="3" placeholder="Optional notes about this tutorial"></textarea></label>
+        </div>
+        <div class="builder-wide studio-type-fields" data-studio-type="topical_test" hidden>
+          <label>Question<textarea name="question_text" rows="3"></textarea></label>
+          <div class="builder-fields option-fields">{% for letter in 'ABCD' %}<label>Option {{ letter }}<input name="option_{{ letter|lower }}"></label>{% endfor %}</div>
+          <div class="builder-fields answer-fields"><label>Correct option<select name="correct_option"><option value="">Select</option>{% for letter in 'ABCD' %}<option>{{ letter }}</option>{% endfor %}</select></label><label>Explanation<input name="explanation"></label></div>
+        </div>
+        <div class="builder-wide studio-type-fields" data-studio-type="past_paper" hidden>
+          <label>PDF paper or marking scheme<input name="pdf_file" type="file" accept="application/pdf,.pdf"></label>
+          <small class="muted-copy">PDF only, maximum 8 MB. Upload original or appropriately licensed material.</small>
+          <label>Marking notes<textarea name="content_html" rows="3"></textarea></label>
+        </div>
+      </div>
+      <label class="check-row"><input type="checkbox" name="is_free" checked> Publish as a free sample</label>
+      <button class="button button-green">Publish material →</button>
+    </form>
+  </section>
+  <section class="studio-columns">
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Your materials</h2><p>Library activity and completion royalties.</p></div></div>
+      {% for item in materials %}<article class="studio-material-row"><div><strong>{{ item.title }}</strong><small>{{ item.curriculum }} · {{ item.level }} · {{ item.subject }} · {{ resource_types[item.resource_type] }}</small></div><span>{{ 'Free preview' if item.is_free else 'Full access' }}</span><a class="text-link" href="{{ url_for('resource_detail', resource_id=item.id) }}">View →</a><small>{{ item.view_count }} views · {{ item.completion_count }} completions</small></article>{% else %}<p class="muted-copy">Your published material will appear here.</p>{% endfor %}
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Earnings & payouts</h2><p>Track royalty and tuition activity; payouts are reviewed by the platform team.</p></div></div>
+      <div class="earnings-total"><strong>${{ '%.2f'|format(earnings.earned_usd) }} USD</strong><span>KES {{ '%.0f'|format(earnings.earned_kes) }}</span></div>
+      <form method="post" class="payout-request-form"><input type="hidden" name="action" value="payout">
+        <label>Method<select name="method"><option>M-Pesa</option><option>Bank</option><option>PayPal</option></select></label>
+        <label>Payout destination<input name="destination" value="{{ tutor.payout_account or '' }}" required placeholder="Phone, account or PayPal email"></label>
+        <div class="builder-fields"><label>USD amount<input name="amount_usd" type="number" step="0.01" min="0" max="{{ earnings.available_usd }}" value="0"></label><label>KES amount<input name="amount_kes" type="number" step="1" min="0" max="{{ earnings.available_kes }}" value="0"></label></div>
+        <button class="button button-outline button-small">Request payout</button>
+      </form>
+      <h3 class="studio-subheading">Payout requests</h3>
+      {% for payout in payouts %}<div class="ledger-row"><span>{{ payout.method }} · {{ payout.destination }}</span><strong>${{ '%.2f'|format(payout.amount_usd) }} · KES {{ '%.0f'|format(payout.amount_kes) }}</strong><small>{{ payout.status|capitalize }}</small></div>{% else %}<p class="muted-copy">No payout requests yet.</p>{% endfor %}
+      <h3 class="studio-subheading">Completed live tuition</h3>
+      {% for booking in completed_sessions %}<div class="ledger-row"><span>{{ booking.subject }} · {{ booking.scheduled_utc.strftime('%b %d, %Y') }}</span><strong>{{ booking.duration_minutes }} min</strong></div>{% else %}<p class="muted-copy">Completed sessions will be included in this ledger.</p>{% endfor %}
+    </section>
+  </section>
+  <section class="panel studio-bookings">
+    <div class="panel-heading"><div><h2>Group tuition sessions</h2><p>Schedule small-group revision at your local time. Each learner joins the same secure classroom.</p></div></div>
+    <form method="post" class="studio-group-form"><input type="hidden" name="action" value="create_group"><div class="builder-fields"><label>Subject<select name="group_subject" required>{% for subject in tutor.subjects %}<option>{{ subject }}</option>{% endfor %}</select></label><label>Local date & time<input type="datetime-local" name="scheduled_local" required></label><label>Duration<select name="duration_minutes"><option value="60">60 minutes</option><option value="30">30 minutes</option></select></label><label>Maximum learners<input type="number" name="capacity" min="2" max="50" value="8" required></label></div><small>Your profile time zone: {{ student_timezones.get(tutor.timezone, tutor.timezone) }} · {{ '$' ~ tutor.group_rate_usd ~ ' USD' if tutor.group_rate_usd else '' }}{% if tutor.group_rate_usd and tutor.group_rate_kes %} · {% endif %}{{ 'KES ' ~ tutor.group_rate_kes if tutor.group_rate_kes else '' }} per learner/hour</small><button class="button button-outline button-small">Schedule group session</button></form>
+    {% for group in group_sessions %}<div class="studio-material-row"><div><strong>{{ group.subject }} · {{ group.scheduled_utc|localtime(group.tutor_timezone) }}</strong><small>{{ group.bookings|length }}/{{ group.capacity }} booked · {{ group.duration_minutes }} min · {{ group.status|capitalize }}</small></div><a class="text-link" href="{{ group.meeting_link }}" target="_blank" rel="noopener">Classroom ↗</a>{% if group.status == 'open' %}<form method="post" action="{{ url_for('complete_group_session', group_session_id=group.id) }}"><button class="button button-outline button-small">Mark complete</button></form>{% endif %}</div>{% else %}<p class="muted-copy">Create a group session for collaborative revision.</p>{% endfor %}
+  </section>
+  <section class="panel studio-bookings">
+    <div class="panel-heading"><div><h2>Upcoming 1-on-1 tuition bookings</h2><p>Mark a completed session to add it to your tuition ledger.</p></div></div>
+    {% set upcoming = namespace(items=[]) %}
+    {% for booking in tutor.bookings if booking.status == 'confirmed' %}{% set upcoming.items = upcoming.items + [booking] %}{% endfor %}
+    {% for booking in upcoming.items %}
+      <div class="studio-material-row"><div><strong>{{ booking.subject }} · {{ booking.student.full_name }}</strong><small>{{ booking.scheduled_utc.strftime('%b %d, %Y %H:%M UTC') }} · {{ booking.duration_minutes }} minutes</small></div>{% if booking.meeting_link %}<a class="text-link" href="{{ booking.meeting_link }}" target="_blank" rel="noopener">Classroom ↗</a>{% endif %}<form method="post" action="{{ url_for('complete_tuition_session', booking_id=booking.id) }}"><button class="button button-outline button-small">Mark complete</button></form></div>
+    {% else %}<p class="muted-copy">No upcoming sessions.</p>{% endfor %}
+  </section>
+</section>
+{% endblock %}
