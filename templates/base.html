@@ -17,9 +17,9 @@
     <button class="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">☰</button>
     <nav class="main-nav">
       <a href="{{ url_for('index') }}">Home</a>
-      <a href="{{ url_for('index', curriculum='Cambridge International') }}">Cambridge</a>
-      <a href="{{ url_for('index', curriculum='Kenya CBC') }}">CBC</a>
-      <a href="{{ url_for('index') }}#courses">Courses</a>
+      <a href="{{ url_for('cambridge_catalog') }}">Cambridge</a>
+      <a href="{{ url_for('cbc_catalog') }}">CBC</a>
+      <a href="{{ url_for('course_catalog') }}">Courses</a>
       <a href="{{ url_for('examinations') }}">Examination Centre</a>
       <a href="{{ url_for('tutors') }}">Live Tutors</a>
       <a href="{{ url_for('pricing') }}">Pricing</a>

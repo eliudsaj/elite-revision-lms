@@ -11,7 +11,7 @@ from io import BytesIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlparse
 
-from flask import Flask, abort, flash, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import (
     LoginManager,
     UserMixin,
@@ -21,6 +21,10 @@ from flask_login import (
     logout_user,
 )
 from flask_sqlalchemy import SQLAlchemy
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy import UniqueConstraint, inspect as sqlalchemy_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_
@@ -75,58 +79,45 @@ def sanitize_rich_text(value):
 
 
 def build_lesson_pdf(lesson, course):
-    """Create a printable handout without sending lesson content to an external service."""
-    lines = [
-        "ELITE REVISION",
-        course.title,
-        lesson.title,
-        "",
-        "LEARNING OBJECTIVES",
-        *[f"- {objective}" for objective in lesson.objectives_json],
-        "",
-        "STUDY NOTES",
-        *re.sub(r"<[^>]+>", " ", unescape(lesson.notes_html)).split(),
-    ]
-    wrapped = []
-    for line in lines:
-        if not line:
-            wrapped.append("")
-            continue
-        current = ""
-        for word in line.split():
-            if len(current) + len(word) + 1 > 82:
-                wrapped.append(current)
-                current = word
-            else:
-                current = f"{current} {word}".strip()
-        wrapped.append(current)
-    commands = ["BT", "/F1 11 Tf", "50 790 Td", "15 TL"]
-    for line in wrapped[:47]:
-        safe_line = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        commands.extend([f"({safe_line}) Tj", "T*"])
-    commands.append("ET")
-    stream = "\n".join(commands).encode("latin-1", "replace")
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
-    ]
-    pdf = bytearray(b"%PDF-1.4\n")
-    offsets = [0]
-    for index, obj in enumerate(objects, start=1):
-        offsets.append(len(pdf))
-        pdf.extend(f"{index} 0 obj\n".encode() + obj + b"\nendobj\n")
-    xref_offset = len(pdf)
-    pdf.extend(f"xref\n0 {len(offsets)}\n".encode())
-    pdf.extend(b"0000000000 65535 f \n")
-    for offset in offsets[1:]:
-        pdf.extend(f"{offset:010d} 00000 n \n".encode())
-    pdf.extend(
-        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode()
+    """Build a printable handout locally without sending lesson content externally."""
+    buffer = BytesIO()
+    styles = getSampleStyleSheet()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        rightMargin=0.7 * inch,
+        leftMargin=0.7 * inch,
+        topMargin=0.65 * inch,
+        bottomMargin=0.65 * inch,
+        title=f"{course.title} - {lesson.title}",
     )
-    return bytes(pdf)
+    story = [
+        Paragraph("ELITE REVISION", styles["Title"]),
+        Spacer(1, 0.18 * inch),
+        Paragraph(escape(course.title), styles["Heading1"]),
+        Paragraph(escape(lesson.title), styles["Heading2"]),
+        Spacer(1, 0.12 * inch),
+        Paragraph("Learning objectives", styles["Heading3"]),
+    ]
+    for objective in lesson.objectives_json:
+        safe_objective = escape(objective.encode("latin-1", "replace").decode("latin-1"))
+        story.append(Paragraph(f"- {safe_objective}", styles["BodyText"]))
+    for heading, content in (
+        ("Study notes", lesson.notes_html),
+        ("Worked examples", lesson.examples_html),
+    ):
+        story.extend((Spacer(1, 0.16 * inch), Paragraph(heading, styles["Heading3"])))
+        text = re.sub(r"</(?:p|li|h[34]|blockquote)>", "\n", content or "")
+        text = re.sub(r"<[^>]+>", " ", unescape(text))
+        for paragraph in (part.strip() for part in text.splitlines()):
+            if paragraph:
+                safe_paragraph = escape(
+                    paragraph.encode("latin-1", "replace").decode("latin-1")
+                )
+                story.append(Paragraph(safe_paragraph, styles["BodyText"]))
+                story.append(Spacer(1, 0.07 * inch))
+    document.build(story)
+    return buffer.getvalue()
 
 
 class Enrollment(db.Model):
@@ -343,17 +334,22 @@ def load_user(user_id):
 
 def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
-    database_url = os.environ.get("DATABASE_URL", "sqlite:///elite_revision.db")
+    configured_database_url = os.environ.get("DATABASE_URL", "").strip()
+    database_url = configured_database_url or "sqlite:///elite_revision.db"
     if database_url.startswith("postgres://"):
         database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
     elif database_url.startswith("postgresql://"):
         database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+        SECRET_KEY=os.environ.get("SECRET_KEY"),
         SQLALCHEMY_DATABASE_URI=database_url,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "pool_recycle": 280},
         EXAM_DURATION_SECONDS=30 * 60,
+        APP_ENV=os.environ.get("APP_ENV", "development").lower(),
         DEMO_MODE=os.environ.get("DEMO_MODE", "false").lower() in {"1", "true", "yes"},
+        ADMIN_EMAIL=os.environ.get("ADMIN_EMAIL", "").strip().lower(),
+        ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD", ""),
         ADMIN_REGISTRATION_KEY=os.environ.get("ADMIN_REGISTRATION_KEY", ""),
         INTASEND_PAYMENT_LINK=os.environ.get("INTASEND_PAYMENT_LINK", ""),
         PAYPAL_ME_URL=os.environ.get("PAYPAL_ME_URL", ""),
@@ -364,6 +360,34 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    if app.config["APP_ENV"] == "production" and not app.config.get("TESTING"):
+        missing = [
+            key for key, value in {
+                "DATABASE_URL": configured_database_url,
+                "SECRET_KEY": app.config.get("SECRET_KEY"),
+                "ADMIN_EMAIL": app.config.get("ADMIN_EMAIL"),
+                "ADMIN_PASSWORD": app.config.get("ADMIN_PASSWORD"),
+            }.items() if not value
+        ]
+        if missing:
+            raise RuntimeError(
+                "Production configuration is missing required environment variables: "
+                + ", ".join(missing)
+            )
+        if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("postgresql+psycopg://"):
+            raise RuntimeError("Production DATABASE_URL must point to PostgreSQL.")
+        if len(app.config["SECRET_KEY"]) < 32:
+            raise RuntimeError("Production SECRET_KEY must contain at least 32 characters.")
+        if len(app.config["ADMIN_PASSWORD"]) < 16:
+            raise RuntimeError("Production ADMIN_PASSWORD must contain at least 16 characters.")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", app.config["ADMIN_EMAIL"]):
+            raise RuntimeError("Production ADMIN_EMAIL must be a valid email address.")
+        if not app.config["SESSION_COOKIE_SECURE"]:
+            raise RuntimeError("Production SESSION_COOKIE_SECURE must be enabled.")
+        if app.config["DEMO_MODE"]:
+            raise RuntimeError("DEMO_MODE must remain disabled in production.")
+    elif not app.config.get("SECRET_KEY"):
+        app.config["SECRET_KEY"] = secrets.token_hex(32)
     os.makedirs(app.instance_path, exist_ok=True)
     db.init_app(app)
     login_manager.init_app(app)
@@ -377,6 +401,10 @@ def create_app(test_config=None):
         return value.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(zone_name)).strftime(
             "%a, %b %d · %I:%M %p"
         )
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify(status="ok")
 
     @app.route("/demo-view/<view>")
     def demo_view(view):
@@ -403,14 +431,32 @@ def create_app(test_config=None):
         destination = "parent_report" if role == "parent" else "dashboard"
         return redirect(url_for(destination))
 
-    @app.route("/")
-    def index():
-        curriculum = request.args.get("curriculum", "")
+    def render_catalog(curriculum="", limit=None):
         courses_query = Course.query.filter_by(is_published=True)
         if curriculum in ("Cambridge International", "Kenya CBC"):
             courses_query = courses_query.filter_by(curriculum=curriculum)
-        courses = courses_query.order_by(Course.id).limit(6).all()
+        courses_query = courses_query.order_by(Course.id)
+        if limit is not None:
+            courses_query = courses_query.limit(limit)
+        courses = courses_query.all()
         return render_template("index.html", courses=courses, curriculum=curriculum)
+
+    @app.get("/")
+    def index():
+        return render_catalog(request.args.get("curriculum", ""), limit=6)
+
+    @app.get("/cambridge")
+    def cambridge_catalog():
+        return render_catalog("Cambridge International")
+
+    @app.get("/cbc")
+    def cbc_catalog():
+        return render_catalog("Kenya CBC")
+
+    @app.get("/courses")
+    def course_catalog():
+        courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
+        return render_template("index.html", courses=courses, curriculum="")
 
     @app.context_processor
     def template_context():
@@ -439,7 +485,13 @@ def create_app(test_config=None):
             current_user.role == "tutor" and course.created_by_id == current_user.id
         )
 
+    @app.get("/admin")
+    @roles_required("admin")
+    def admin_dashboard():
+        return redirect(url_for("admin_courses"))
+
     @app.route("/examinations")
+    @app.route("/exams")
     def examinations():
         courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         return render_template("examinations.html", courses=courses)
@@ -1233,6 +1285,45 @@ def create_app(test_config=None):
             abort(403)
         return course
 
+    def render_lesson_page(course, lesson_obj, preview=False):
+        questions = QuizQuestion.query.filter_by(
+            course_id=course.id, lesson_id=lesson_obj.id
+        ).all()
+        completed = False
+        if not preview and current_user.is_authenticated and current_user.role == "student":
+            completed = LessonProgress.query.filter_by(
+                student_id=current_user.id, lesson_id=lesson_obj.id
+            ).first() is not None
+        return render_template(
+            "lesson.html", course=course, lesson=lesson_obj, questions=questions,
+            result=None, completed=completed, preview=preview,
+            resource_url=(
+                url_for("preview_resource", course_id=course.id, lesson_id=lesson_obj.id)
+                if preview else lesson_obj.pdf_url
+            ),
+        )
+
+    @app.get("/course/<int:course_id>/preview/<int:lesson_id>")
+    def preview_lesson(course_id, lesson_id):
+        course = Course.query.filter_by(id=course_id, is_published=True).first_or_404()
+        lesson_obj = Lesson.query.filter_by(
+            id=lesson_id, course_id=course.id, order_index=1
+        ).first_or_404()
+        return render_lesson_page(course, lesson_obj, preview=True)
+
+    @app.get("/course/<int:course_id>/preview/<int:lesson_id>/resources.pdf")
+    def preview_resource(course_id, lesson_id):
+        course = Course.query.filter_by(id=course_id, is_published=True).first_or_404()
+        lesson_obj = Lesson.query.filter_by(
+            id=lesson_id, course_id=course.id, order_index=1
+        ).first_or_404()
+        return send_file(
+            BytesIO(lesson_obj.pdf_data or build_lesson_pdf(lesson_obj, course)),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=lesson_obj.pdf_filename or f"elite-revision-preview-{course.id}.pdf",
+        )
+
     @app.route("/course/<int:course_id>/lesson/<int:lesson_id>", methods=["GET", "POST"])
     @login_required
     def lesson(course_id, lesson_id):
@@ -1264,12 +1355,12 @@ def create_app(test_config=None):
                     total_questions=len(questions),
                 ))
                 db.session.commit()
-        completed = LessonProgress.query.filter_by(
-            student_id=current_user.id, lesson_id=lesson_obj.id
-        ).first() is not None
         return render_template(
             "lesson.html", course=course, lesson=lesson_obj, questions=questions,
-            result=result, completed=completed,
+            result=result, completed=LessonProgress.query.filter_by(
+                student_id=current_user.id, lesson_id=lesson_obj.id
+            ).first() is not None,
+            preview=False, resource_url=lesson_obj.pdf_url,
         )
 
     @app.post("/lesson/<int:lesson_id>/complete")
@@ -1415,6 +1506,7 @@ def create_app(test_config=None):
             seed_demo_data()
             print("Database ready. Demo data loaded.")
         else:
+            ensure_configured_admin()
             print("Database ready. Demo data was not loaded (DEMO_MODE is disabled).")
 
     @app.cli.command("seed-demo")
@@ -1446,6 +1538,26 @@ def create_app(test_config=None):
         db.session.add(administrator)
         db.session.commit()
         click.echo(f"Administrator account created for {normalized_email}.")
+
+    def ensure_configured_admin():
+        email = app.config["ADMIN_EMAIL"]
+        password = app.config["ADMIN_PASSWORD"]
+        if not email and not password:
+            return
+        if not email or not password:
+            raise click.ClickException("Set both ADMIN_EMAIL and ADMIN_PASSWORD to bootstrap the admin.")
+        admin = User.query.filter_by(email=email).first()
+        if admin:
+            if admin.role != "admin":
+                raise click.ClickException(
+                    "ADMIN_EMAIL already belongs to a non-administrator account."
+                )
+            return
+        display_name = email.split("@", 1)[0].replace(".", " ").replace("_", " ").title()
+        administrator = User(full_name=display_name[:120], email=email, role="admin")
+        administrator.set_password(password)
+        db.session.add(administrator)
+        db.session.commit()
 
     return app
 

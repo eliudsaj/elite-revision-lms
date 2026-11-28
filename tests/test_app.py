@@ -49,6 +49,91 @@ def test_seeded_homepage_and_student_login(client):
     assert b"My subjects" in response.data
 
 
+def test_health_and_public_catalog_routes(client):
+    assert client.get("/healthz").get_json() == {"status": "ok"}
+    for path in ("/", "/cambridge", "/cbc", "/courses", "/exams"):
+        assert client.get(path).status_code == 200
+    with client.application.app_context():
+        course = Course.query.filter_by(title="Fractions").first()
+        course_id, lesson_id = course.id, course.lessons[0].id
+    preview = client.get(f"/course/{course_id}/preview/{lesson_id}")
+    assert preview.status_code == 200
+    assert b"FREE PREVIEW" in preview.data
+    assert b"Understanding fractions" in preview.data
+    pdf = client.get(
+        f"/course/{course_id}/preview/{lesson_id}/resources.pdf"
+    )
+    assert pdf.status_code == 200
+    assert pdf.mimetype == "application/pdf"
+    assert pdf.data.startswith(b"%PDF-1.4")
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "postgres://user:password@database.example.test/app",
+        "postgresql://user:password@database.example.test/app",
+    ],
+)
+def test_postgres_url_normalization_and_pool_settings(monkeypatch, database_url):
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+    })
+    assert app.config["SQLALCHEMY_DATABASE_URI"] == (
+        "postgresql+psycopg://user:password@database.example.test/app"
+    )
+    assert app.config["SQLALCHEMY_ENGINE_OPTIONS"] == {
+        "pool_pre_ping": True,
+        "pool_recycle": 280,
+    }
+
+
+def test_demo_mode_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+    })
+    assert app.config["DEMO_MODE"] is False
+
+
+def test_production_startup_requires_database_and_admin_credentials(monkeypatch):
+    for key in ("DATABASE_URL", "SECRET_KEY", "ADMIN_EMAIL", "ADMIN_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(RuntimeError, match="missing required environment variables"):
+        create_app({"APP_ENV": "production"})
+
+
+def test_production_rejects_demo_mode(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://db.example.test/app")
+    monkeypatch.setenv("SECRET_KEY", "s" * 48)
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@example.test")
+    monkeypatch.setenv("ADMIN_PASSWORD", "a" * 20)
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
+    with pytest.raises(RuntimeError, match="DEMO_MODE must remain disabled"):
+        create_app({"APP_ENV": "production", "DEMO_MODE": True})
+
+
+def test_init_db_bootstraps_environment_configured_admin():
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "DEMO_MODE": False,
+        "ADMIN_EMAIL": "bootstrap.admin@example.test",
+        "ADMIN_PASSWORD": "A-very-strong-admin-password",
+    })
+    result = app.test_cli_runner().invoke(args=["init-db"])
+    assert result.exit_code == 0
+    with app.app_context():
+        admin = User.query.filter_by(email="bootstrap.admin@example.test").one()
+        assert admin.role == "admin"
+        assert admin.check_password("A-very-strong-admin-password")
+
+
 def test_student_can_complete_lesson_and_submit_exam(client):
     login(client)
     with client.application.app_context():
