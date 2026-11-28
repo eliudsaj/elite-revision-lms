@@ -180,6 +180,19 @@ def test_health_and_public_catalog_routes(client):
     assert pdf.data.startswith(b"%PDF-1.4")
 
 
+def test_healthz_does_not_trigger_database_bootstrap():
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "DEMO_MODE": False,
+    })
+    response = app.test_client().get("/healthz")
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok"}
+    assert "curriculum_content_ready" not in app.extensions
+
+
 def test_seeded_lesson_has_instant_practice_with_explanation(client):
     login(client)
     with client.application.app_context():

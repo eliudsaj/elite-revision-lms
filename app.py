@@ -403,7 +403,9 @@ def create_app(test_config=None):
 
     @app.before_request
     def initialize_curriculum_content():
-        if request.endpoint == "static" or app.extensions.get("curriculum_content_ready"):
+        if request.endpoint in {"static", "healthz"} or app.extensions.get(
+            "curriculum_content_ready"
+        ):
             return
         with seed_lock:
             if app.extensions.get("curriculum_content_ready"):
