@@ -13,7 +13,7 @@ flask --app app init-db
 flask --app app run
 ```
 
-By default, the database is `instance/elite_revision.db` (SQLite). `init-db` creates or upgrades the schema without adding sample accounts or courses. Set `DATABASE_URL` to use Neon PostgreSQL:
+By default, the database is `instance/elite_revision.db` (SQLite). `init-db` creates or upgrades the schema without adding sample accounts or courses. For Neon PostgreSQL, place `DATABASE_URL` and a persistent `SECRET_KEY` in a local `.env` file (ignored by Git), or supply them through your hosting provider:
 
 ```bash
 export DATABASE_URL='postgresql://USER:PASSWORD@HOST/DB?sslmode=require'
@@ -22,7 +22,7 @@ flask --app app init-db
 gunicorn app:app
 ```
 
-The app accepts both `postgres://` and `postgresql://` URLs and uses Psycopg 3. Set a stable, secret `SECRET_KEY` for deployments so sessions remain valid across restarts. `SESSION_COOKIE_SECURE` defaults to false for local HTTP; set it to `true` behind HTTPS.
+Flask CLI loads `.env` when `python-dotenv` is installed. Gunicorn deployments should set environment variables in the hosting platform rather than rely on a local `.env`. The app accepts both `postgres://` and `postgresql://` URLs and uses Psycopg 3. Set a stable, secret `SECRET_KEY` for deployments so sessions remain valid across restarts. `SESSION_COOKIE_SECURE` defaults to false for local HTTP; set it to `true` behind HTTPS.
 
 ## Accounts and roles
 

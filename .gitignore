@@ -3,4 +3,5 @@ __pycache__/
 .pytest_cache/
 instance/
 .env
+.env.local
 *.py[cod]
