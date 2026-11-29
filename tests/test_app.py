@@ -338,6 +338,8 @@ def test_guest_can_complete_five_question_diagnostic(client, curriculum):
 )
 def test_postgres_url_normalization_and_pool_settings(monkeypatch, database_url):
     monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.delenv("ADMIN_EMAIL", raising=False)
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
     app = create_app({
         "TESTING": True,
         "SECRET_KEY": "test-key",
@@ -387,12 +389,78 @@ def test_init_db_bootstraps_environment_configured_admin():
         "ADMIN_EMAIL": "bootstrap.admin@example.test",
         "ADMIN_PASSWORD": "A-very-strong-admin-password",
     })
+    with app.app_context():
+        admin = User.query.filter_by(email="bootstrap.admin@example.test").one()
+        assert admin.role == "admin"
+        assert admin.check_password("A-very-strong-admin-password")
+    response = app.test_client().post(
+        "/login",
+        data={
+            "email": "bootstrap.admin@example.test",
+            "password": "A-very-strong-admin-password",
+        },
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
     result = app.test_cli_runner().invoke(args=["init-db"])
     assert result.exit_code == 0
     with app.app_context():
         admin = User.query.filter_by(email="bootstrap.admin@example.test").one()
         assert admin.role == "admin"
         assert admin.check_password("A-very-strong-admin-password")
+
+
+def test_startup_sync_promotes_existing_admin_email_and_allows_login(tmp_path):
+    database_uri = f"sqlite:///{tmp_path / 'admin-startup-sync.db'}"
+    initial_app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": database_uri,
+        "DEMO_MODE": False,
+        "ADMIN_EMAIL": "",
+        "ADMIN_PASSWORD": "",
+    })
+    with initial_app.app_context():
+        db.create_all()
+        existing_user = User(
+            full_name="Previously Registered",
+            email="configured.admin@example.test",
+            role="student",
+        )
+        existing_user.set_password("Old-account-password")
+        db.session.add(existing_user)
+        db.session.commit()
+        db.session.remove()
+        db.engine.dispose()
+
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": database_uri,
+        "DEMO_MODE": False,
+        "ADMIN_EMAIL": "CONFIGURED.ADMIN@example.test",
+        "ADMIN_PASSWORD": "Updated-admin-password",
+    })
+    with app.app_context():
+        administrator = User.query.filter_by(
+            email="configured.admin@example.test"
+        ).one()
+        assert administrator.role == "admin"
+        assert administrator.check_password("Updated-admin-password")
+        assert not administrator.check_password("Old-account-password")
+
+    client = app.test_client()
+    rejected_old_password = client.post("/login", data={
+        "email": "configured.admin@example.test",
+        "password": "Old-account-password",
+    })
+    assert b"Email or password was not recognised." in rejected_old_password.data
+    response = client.post("/login", data={
+        "email": "configured.admin@example.test",
+        "password": "Updated-admin-password",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert client.get("/admin/approvals").status_code == 200
 
 
 def test_student_can_complete_lesson_and_submit_exam(client):

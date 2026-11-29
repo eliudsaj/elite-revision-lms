@@ -477,6 +477,28 @@ class User(UserMixin, db.Model):
         return self.full_name.split(maxsplit=1)[0]
 
 
+def sync_configured_admin():
+    email = str(current_app.config.get("ADMIN_EMAIL") or "").strip().lower()
+    password = current_app.config.get("ADMIN_PASSWORD") or ""
+    if not email and not password:
+        return
+    if not email or not password:
+        raise RuntimeError("Set both ADMIN_EMAIL and ADMIN_PASSWORD to bootstrap the admin.")
+
+    administrator = User.query.filter_by(email=email).first()
+    if administrator is None:
+        display_name = email.split("@", 1)[0].replace(".", " ").replace("_", " ").title()
+        administrator = User(
+            full_name=display_name[:120],
+            email=email,
+            role="admin",
+        )
+        db.session.add(administrator)
+    administrator.role = "admin"
+    administrator.set_password(password)
+    db.session.commit()
+
+
 class Course(db.Model):
     __tablename__ = "courses"
     id = db.Column(db.Integer, primary_key=True)
@@ -3635,8 +3657,8 @@ def create_app(test_config=None):
             seed_demo_data()
             print("Database ready. Demo data loaded.")
         else:
-            ensure_configured_admin()
             print("Database ready. Demo data was not loaded (DEMO_MODE is disabled).")
+        sync_configured_admin()
 
     @app.cli.command("seed-demo")
     def seed_demo_command():
@@ -3668,26 +3690,10 @@ def create_app(test_config=None):
         db.session.commit()
         click.echo(f"Administrator account created for {normalized_email}.")
 
-    def ensure_configured_admin():
-        email = app.config["ADMIN_EMAIL"]
-        password = app.config["ADMIN_PASSWORD"]
-        if not email and not password:
-            return
-        if not email or not password:
-            raise click.ClickException("Set both ADMIN_EMAIL and ADMIN_PASSWORD to bootstrap the admin.")
-        admin = User.query.filter_by(email=email).first()
-        if admin:
-            if admin.role != "admin":
-                raise click.ClickException(
-                    "ADMIN_EMAIL already belongs to a non-administrator account."
-                )
-            return
-        display_name = email.split("@", 1)[0].replace(".", " ").replace("_", " ").title()
-        administrator = User(full_name=display_name[:120], email=email, role="admin")
-        administrator.set_password(password)
-        db.session.add(administrator)
-        db.session.commit()
-
+    if app.config["ADMIN_EMAIL"] or app.config["ADMIN_PASSWORD"]:
+        with app.app_context():
+            apply_additive_schema_updates()
+            sync_configured_admin()
     return app
 
 
