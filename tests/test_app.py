@@ -75,16 +75,21 @@ def test_homepage_is_focused_and_has_single_clean_navigation(client):
     assert b"Join as a Tutor" in response.data
     assert b"Curated Notes &amp; Past Papers" in response.data
     assert b"Video Tutorials &amp; Practice Quizzes" in response.data
-    assert b"Verified Online Tutors Across Time Zones" in response.data
+    assert b"Live Tutors" in response.data
     assert b"Hello, Amani" not in response.data
     assert b"dashboard_preview.html" not in response.data
     assert b"course-card" not in response.data
     assert b"$12 USD" not in response.data
-    assert b"Paybill" not in response.data
+    assert b"Paybill" in response.data and b"522522" in response.data
     assert response.data.count(b'<nav class="main-nav"') == 1
     assert b">Login</a>" in response.data
     assert b"Create Free Account" in response.data
     assert b'aria-controls="primary-navigation"' in response.data
+    assert b"Who Is Elite Revision For?" in response.data
+    assert b"Learners &amp; Parents" in response.data
+    assert b"Tutors &amp; Creators" in response.data
+    assert b"Partner Schools (LMS)" in response.data
+    assert b"Subscriptions &amp; Payments" in response.data
     dashboard = login(client)
     assert dashboard.status_code == 200
     assert b"Study materials" in dashboard.data
@@ -767,6 +772,76 @@ def test_register_tutor_pending_admin_verification(client):
     assert response.status_code == 200
     with client.application.app_context():
         assert db.session.get(Tutor, tutor_id).verified
+
+
+def test_portal_navigation_and_footer_links_are_present(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    for label, href in (
+        (b">Home</a>", b'href="/"'),
+        (b">Cambridge</a>", b'href="/cambridge"'),
+        (b">CBC</a>", b'href="/cbc"'),
+        (b">Live Tutors</a>", b'href="/tutors"'),
+        (b">For Schools</a>", b'href="/schools"'),
+        (b"Pricing &amp; Payments", b'href="/pricing"'),
+        (b"Learner &amp; Parent Login", b'href="/login"'),
+        (b"Tutor Studio Login", b'href="/tutor/studio"'),
+        (b"School Portal &amp; Registration", b'href="/schools"'),
+        (b"Open School Workspace", b'href="/school-admin"'),
+        (b"Plans, M-Pesa &amp; Diaspora Payments", b'href="/pricing"'),
+        (b"Continue to Checkout", b'href="/subscribe"'),
+        (b"System Admin Console", b'href="/admin"'),
+    ):
+        assert label in response.data
+        assert href in response.data
+    assert b"Cambridge &amp; CBC notes, tests and progress reports" in response.data
+    assert b"Upload notes, videos and past papers" in response.data
+    assert b"manage streams and share termly reports" in response.data
+
+
+def test_pricing_and_checkout_show_individual_and_school_payment_options(client):
+    pricing = client.get("/pricing")
+    assert pricing.status_code == 200
+    for label in (
+        b"INDIVIDUAL LEARNERS &amp; DIASPORA FAMILIES",
+        b"Basic plan",
+        b"Standard",
+        b"Diaspora 1-on-1 Tuition",
+        b"SCHOOL SUBSCRIPTION TIERS",
+        b"Starter School",
+        b"Campus Pro",
+        b"Enterprise",
+        b"Termly:",
+        b"Annual:",
+        b"Paybill",
+        b"522522",
+        b"7971204",
+        b"Card",
+        b"PayPal",
+    ):
+        assert label in pricing.data
+    assert b'href="/subscribe"' in pricing.data
+    assert b'href="/schools"' in pricing.data
+
+    login(client)
+    checkout = client.get("/subscribe")
+    assert checkout.status_code == 200
+    for label in (
+        b"Select a plan",
+        b"payment_method",
+        b"M-Pesa Paybill",
+        b"Card / IntaSend",
+        b"PayPal",
+        b"transaction_code",
+        b"522522",
+        b"7971204",
+        b"SCHOOL SUBSCRIPTION TIERS",
+        b"Campus Pro",
+        b"Enterprise",
+        b"Register or manage a school",
+    ):
+        assert label in checkout.data
+    assert b' href="/schools"' in checkout.data
 
 
 def test_admin_can_create_course_lesson_question_and_pdf(client):

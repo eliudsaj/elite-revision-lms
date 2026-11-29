@@ -3117,7 +3117,10 @@ def create_app(test_config=None):
     @app.get("/pricing")
     def pricing():
         return render_template(
-            "pricing.html", plans=PLANS, school_tiers=SCHOOL_TIERS
+            "pricing.html",
+            plans=PLANS,
+            school_tiers=SCHOOL_TIERS,
+            school_billing_periods=SCHOOL_BILLING_PERIODS,
         )
 
     @app.route("/subscribe", methods=["GET", "POST"])
@@ -3227,6 +3230,7 @@ def create_app(test_config=None):
             billing_children=billing_children,
             intasend_configured=bool(app.config["INTASEND_PAYMENT_LINK"]),
             paypal_configured=bool(app.config["PAYPAL_ME_URL"]),
+            school_tiers=SCHOOL_TIERS,
         )
 
     @app.get("/admin/payments")

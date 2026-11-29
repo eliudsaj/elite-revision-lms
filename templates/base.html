@@ -20,8 +20,11 @@
     <button class="menu-toggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="primary-navigation">☰</button>
     <nav class="main-nav" id="primary-navigation" aria-label="Primary navigation">
       <a class="{{ 'active' if request.endpoint == 'index' else '' }}" href="{{ url_for('index') }}">Home</a>
-      <a href="{{ url_for('index') }}#about">About</a>
-      <a class="{{ 'active' if request.endpoint == 'tutors' else '' }}" href="{{ url_for('tutors') }}">Tutors</a>
+      <a class="{{ 'active' if request.endpoint == 'cambridge_catalog' else '' }}" href="{{ url_for('cambridge_catalog') }}">Cambridge</a>
+      <a class="{{ 'active' if request.endpoint == 'cbc_catalog' else '' }}" href="{{ url_for('cbc_catalog') }}">CBC</a>
+      <a class="{{ 'active' if request.endpoint == 'tutors' else '' }}" href="{{ url_for('tutors') }}">Live Tutors</a>
+      <a class="{{ 'active' if request.endpoint == 'schools' else '' }}" href="{{ url_for('schools') }}">For Schools</a>
+      <a class="{{ 'active' if request.endpoint == 'pricing' or request.endpoint == 'subscribe' else '' }}" href="{{ url_for('pricing') }}">Pricing &amp; Payments</a>
       {% if current_user.is_authenticated %}
         {% if current_user.role == 'student' %}<a class="mobile-auth" href="{{ url_for('dashboard') }}">My Study Portal</a>{% elif current_user.role == 'tutor' %}<a class="mobile-auth" href="{{ url_for('tutor_studio') }}">Tutor Studio</a>{% elif current_user.role == 'parent' %}<a class="mobile-auth" href="{{ url_for('parent_report') }}">Parent Report</a>{% elif current_user.role == 'school_admin' %}<a class="mobile-auth" href="{{ url_for('school_admin') }}">School Workspace</a>{% else %}<a class="mobile-auth" href="{{ url_for('admin_courses') }}">Administration</a>{% endif %}
         <a class="mobile-auth" href="{{ url_for('logout') }}">Sign out</a>
@@ -44,7 +47,29 @@
     {% if messages %}<div class="flash-wrap">{% for category, message in messages %}<div class="flash flash-{{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}
   {% endwith %}
   <main>{% block content %}{% endblock %}</main>
-  <footer class="footer"><div class="footer-brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 28"><path d="M16 7.5C12.8 4.8 8.6 4 3.5 4v17c5.1 0 9.3.8 12.5 3.5m0-17C19.2 4.8 23.4 4 28.5 4v17c-5.1 0-9.3.8-12.5 3.5m0-17v17"/></svg></span><strong>Elite Revision</strong></div><p>Learn. Practise. Prepare. Succeed.</p><span><a href="{{ url_for('resource_library') }}">Learning library</a> · <a href="{{ url_for('tutors') }}">Online tutors</a> · Cambridge International · Kenya CBC</span></footer>
+  <footer class="footer">
+    <div class="footer-layout">
+      <div class="footer-overview">
+        <div class="footer-brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 28"><path d="M16 7.5C12.8 4.8 8.6 4 3.5 4v17c5.1 0 9.3.8 12.5 3.5m0-17C19.2 4.8 23.4 4 28.5 4v17c-5.1 0-9.3.8-12.5 3.5m0-17v17"/></svg></span><strong>Elite Revision</strong></div>
+        <p>Learn. Practise. Prepare. Succeed.</p>
+        <span><a href="{{ url_for('resource_library') }}">Learning library</a> · <a href="{{ url_for('tutors') }}">Live tutors</a> · Cambridge International · Kenya CBC</span>
+      </div>
+      <nav class="footer-portals" aria-labelledby="footer-portals-title">
+        <h2 id="footer-portals-title">Portals &amp; Access</h2>
+        <a href="{{ url_for('login') }}">Learner &amp; Parent Login</a>
+        <a href="{{ url_for('tutor_studio') }}">Tutor Studio Login</a>
+        <div class="footer-link-group">
+          <a href="{{ url_for('schools') }}">School Portal &amp; Registration</a>
+          <a class="footer-secondary-link" href="{{ url_for('school_admin') }}">Open School Workspace</a>
+        </div>
+        <div class="footer-link-group">
+          <a href="{{ url_for('pricing') }}">Plans, M-Pesa &amp; Diaspora Payments</a>
+          <a class="footer-secondary-link" href="{{ url_for('subscribe') }}">Continue to Checkout</a>
+        </div>
+        <a href="{{ url_for('admin_dashboard') }}">System Admin Console</a>
+      </nav>
+    </div>
+  </footer>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>
 </html>
