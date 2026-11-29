@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Edit learning material{% endblock %}
+{% block content %}
+<section class="tutor-material-studio edit-material-page">
+  <header class="studio-welcome">
+    <div><span class="portal-eyebrow">YOUR CONTENT</span><h1>Edit learning material</h1><p>Update your published resource details and learning content.</p></div>
+    <a class="portal-button portal-button-secondary" href="{{ url_for('tutor_studio') }}">Back to Tutor Studio</a>
+  </header>
+  <section class="studio-form-card">
+    <form method="post" class="material-upload-form" enctype="multipart/form-data">
+      <div class="upload-fields">
+        <label>Title<input name="title" value="{{ resource.title }}" maxlength="180" required></label>
+        <label>Material type<select name="resource_type">{% for key, label in resource_types.items() %}<option value="{{ key }}" {{ 'selected' if resource.resource_type == key else '' }}>{{ label }}</option>{% endfor %}</select></label>
+        <label>Curriculum<select name="curriculum" required>{% for curriculum in taxonomy %}<option value="{{ curriculum }}" {{ 'selected' if resource.curriculum == curriculum else '' }}>{{ curriculum }}</option>{% endfor %}</select></label>
+        <label>Grade / Stage<input name="level" value="{{ resource.level }}" maxlength="100" required></label>
+        <label>Subject<select name="subject" required>{% for curriculum, bands in taxonomy.items() %}{% for band, subjects in bands.items() %}{% for subject in subjects %}<option value="{{ subject }}" {{ 'selected' if resource.subject == subject else '' }}>{{ subject }}</option>{% endfor %}{% endfor %}{% endfor %}</select></label>
+        <label class="upload-wide">Short description<textarea name="description" rows="2" maxlength="500">{{ resource.description }}</textarea></label>
+        <label class="upload-wide">Replace attached file (optional)<input name="material_file" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
+        {% if resource.pdf_filename %}<small class="upload-wide">Current file: {{ resource.pdf_filename }}</small>{% endif %}
+        <label class="upload-wide">Notes or summary<textarea name="content_html" rows="7">{{ resource.content_html }}</textarea></label>
+        <label class="upload-wide">Video URL<input name="video_url" value="{{ resource.video_url or '' }}" type="url"></label>
+        <label>Practice question<input name="question_text" value="{{ resource.practice_json.question if resource.practice_json else '' }}"></label>
+        {% for letter in 'ABCD' %}<label>Option {{ letter }}<input name="option_{{ letter|lower }}" value="{{ resource.practice_json.options[loop.index0] if resource.practice_json and resource.practice_json.options|length >= loop.index else '' }}"></label>{% endfor %}
+        <label>Correct option<select name="correct_option"><option value="">Select</option>{% for letter in 'ABCD' %}<option value="{{ letter }}" {{ 'selected' if resource.practice_json and resource.practice_json.correct == letter else '' }}>{{ letter }}</option>{% endfor %}</select></label>
+        <label>Explanation<input name="explanation" value="{{ resource.practice_json.explanation if resource.practice_json else '' }}"></label>
+      </div>
+      <label class="studio-free-toggle"><input type="checkbox" name="is_free" {{ 'checked' if resource.is_free else '' }}> Publish as a free sample</label>
+      <div class="edit-actions"><button class="portal-button portal-button-primary" type="submit">Save changes</button><a class="portal-button portal-button-secondary" href="{{ url_for('tutor_studio') }}">Cancel</a></div>
+    </form>
+  </section>
+</section>
+{% endblock %}

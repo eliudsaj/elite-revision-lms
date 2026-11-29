@@ -4,7 +4,7 @@
 <section class="resource-detail-page">
   <a class="text-link" href="{{ url_for('resource_library', curriculum=resource.curriculum) }}">← Back to the free library</a>
   <article class="resource-detail-card">
-    <div class="resource-detail-meta"><span class="resource-type-pill type-{{ resource.resource_type }}">{{ {'study_notes': 'Study notes', 'video_tutorial': 'Video tutorial', 'topical_test': 'Topical practice test', 'past_paper': 'Past paper'}[resource.resource_type] }}</span><span>{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</span></div>
+    <div class="resource-detail-meta"><span class="resource-type-pill type-{{ resource.resource_type }}">{{ {'study_notes': 'Study notes', 'video_tutorial': 'Video tutorial', 'topical_test': 'Topical practice test', 'pdf_notes': 'PDF notes', 'past_paper': 'Past paper'}[resource.resource_type] }}</span><span>{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</span></div>
     <h1>{{ resource.title }}</h1><p class="resource-detail-description">{{ resource.description }}</p>
     {% if unlocked %}
       {% if resource.resource_type == 'video_tutorial' and video_embed_url %}
@@ -23,7 +23,13 @@
         </section>
       {% endif %}
       <div class="rich-content resource-rich-content">{{ resource.content_html|safe }}</div>
-      {% if resource.pdf_filename or resource.resource_type == 'past_paper' or resource.lesson %}<a class="button button-outline" href="{{ url_for('download_resource', resource_id=resource.id) }}">Download PDF preview ↧</a>{% endif %}
+      {% if resource.file_path %}
+        {% if current_user.is_authenticated and (current_user.role in ('student', 'admin') or resource.author_id == current_user.id) %}
+          <a class="button button-outline" href="{{ url_for('download_material', resource_id=resource.id) }}">Download material ↧</a>
+        {% else %}
+          <a class="button button-outline" href="{{ url_for('login', next=request.url) }}">Sign in to download ↧</a>
+        {% endif %}
+      {% elif resource.pdf_filename or resource.resource_type == 'past_paper' or resource.lesson %}<a class="button button-outline" href="{{ url_for('download_resource', resource_id=resource.id) }}">Download PDF preview ↧</a>{% endif %}
       {% if current_user.is_authenticated and current_user.role == 'student' %}<form class="resource-complete-form" method="post" action="{{ url_for('complete_resource', resource_id=resource.id) }}"><button class="button button-green">Mark this resource complete</button></form>{% endif %}
       {% if resource.author_id %}<p class="resource-credit">Created by a verified Elite Revision educator.</p>{% endif %}
     {% else %}

@@ -5,3 +5,5 @@ instance/
 .env
 .env.local
 *.py[cod]
+static/uploads/materials/*
+!static/uploads/materials/.gitkeep

@@ -11,47 +11,39 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='dashboard-skin.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='portal.css') }}">
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">E</span><span class="brand-title">Elite Revision</span></a>
-    <button class="menu-toggle" aria-label="Toggle navigation" aria-expanded="false">☰</button>
-    <nav class="main-nav">
+    <button class="menu-toggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="primary-navigation">☰</button>
+    <nav class="main-nav" id="primary-navigation" aria-label="Primary navigation">
       <a class="{{ 'active' if request.endpoint == 'index' else '' }}" href="{{ url_for('index') }}">Home</a>
-      <a class="{{ 'active' if request.endpoint == 'cambridge_catalog' else '' }}" href="{{ url_for('cambridge_catalog') }}">Cambridge</a>
-      <a class="{{ 'active' if request.endpoint == 'cbc_catalog' else '' }}" href="{{ url_for('cbc_catalog') }}">CBC</a>
-      <a class="{{ 'active' if request.endpoint == 'course_catalog' else '' }}" href="{{ url_for('course_catalog') }}">Courses</a>
-      <a class="{{ 'active' if request.endpoint in ('resource_library', 'resource_detail') else '' }}" href="{{ url_for('resource_library') }}">Free Library</a>
-      <a class="{{ 'active' if request.endpoint == 'examinations' else '' }}" href="{{ url_for('examinations') }}">Examination Centre</a>
-      <a class="{{ 'active' if request.endpoint == 'tutors' else '' }}" href="{{ url_for('tutors') }}">Live Tutors</a>
-      <a class="{{ 'active' if request.endpoint == 'pricing' else '' }}" href="{{ url_for('pricing') }}">Pricing</a>
-      <a class="{{ 'active' if request.endpoint in ('schools', 'school_admin') else '' }}" href="{{ url_for('schools') }}">Schools</a>
       <a href="{{ url_for('index') }}#about">About</a>
-      {% if not current_user.is_authenticated %}
-        <a class="mobile-auth" href="{{ url_for('login', role='student') }}">Learner login</a>
-        <a class="mobile-auth" href="{{ url_for('login', role='parent') }}">Parent login</a>
-      {% else %}
+      <a class="{{ 'active' if request.endpoint == 'tutors' else '' }}" href="{{ url_for('tutors') }}">Tutors</a>
+      {% if current_user.is_authenticated %}
+        {% if current_user.role == 'student' %}<a class="mobile-auth" href="{{ url_for('dashboard') }}">My Study Portal</a>{% elif current_user.role == 'tutor' %}<a class="mobile-auth" href="{{ url_for('tutor_studio') }}">Tutor Studio</a>{% elif current_user.role == 'parent' %}<a class="mobile-auth" href="{{ url_for('parent_report') }}">Parent Report</a>{% elif current_user.role == 'school_admin' %}<a class="mobile-auth" href="{{ url_for('school_admin') }}">School Workspace</a>{% else %}<a class="mobile-auth" href="{{ url_for('admin_courses') }}">Administration</a>{% endif %}
         <a class="mobile-auth" href="{{ url_for('logout') }}">Sign out</a>
+      {% else %}
+        <a class="mobile-auth" href="{{ url_for('login') }}">Login</a>
+        <a class="mobile-auth" href="{{ url_for('register') }}">Create Free Account</a>
       {% endif %}
-      <a class="mobile-auth" href="{{ url_for('subscribe') if current_user.is_authenticated else url_for('register') }}">Subscribe</a>
-      {% if current_user.is_authenticated and current_user.role == 'admin' %}<a class="mobile-auth" href="{{ url_for('admin_courses') }}">Course administration</a><a class="mobile-auth" href="{{ url_for('admin_tutors') }}">Tutor verification</a><a class="mobile-auth" href="{{ url_for('admin_payments') }}">Payment approvals</a><a class="mobile-auth" href="{{ url_for('admin_approvals') }}">School & tutor payouts</a>{% elif current_user.is_authenticated and current_user.role == 'tutor' %}<a class="mobile-auth" href="{{ url_for('tutor_studio') }}">Tutor & creator studio</a><a class="mobile-auth" href="{{ url_for('tutor_profile') }}">Tutor profile</a>{% elif current_user.is_authenticated and current_user.role == 'student' %}<a class="mobile-auth" href="{{ url_for('dashboard') }}">My learning</a>{% elif current_user.is_authenticated and current_user.role == 'parent' %}<a class="mobile-auth" href="{{ url_for('parent_report') }}">Parent dashboard</a>{% elif current_user.is_authenticated and current_user.role == 'school_admin' %}<a class="mobile-auth" href="{{ url_for('school_admin') }}">School workspace</a>{% endif %}
     </nav>
     <div class="header-actions">
       {% if current_user.is_authenticated %}
-        {% if current_user.role == 'parent' %}<a class="header-pill" href="{{ url_for('parent_report') }}">Parent dashboard</a>{% elif current_user.role == 'student' %}<a class="header-pill" href="{{ url_for('dashboard') }}">My learning</a>{% elif current_user.role == 'tutor' %}<a class="header-pill" href="{{ url_for('tutor_studio') }}">Creator studio</a>{% elif current_user.role == 'school_admin' %}<a class="header-pill" href="{{ url_for('school_admin') }}">School workspace</a>{% else %}<a class="header-pill" href="{{ url_for('admin_courses') }}">Administration</a><a class="header-pill" href="{{ url_for('admin_approvals') }}">Approvals</a>{% endif %}
+        {% if current_user.role == 'parent' %}<a class="header-pill" href="{{ url_for('parent_report') }}">Parent Report</a>{% elif current_user.role == 'student' %}<a class="header-pill" href="{{ url_for('dashboard') }}">My Study Portal</a>{% elif current_user.role == 'tutor' %}<a class="header-pill" href="{{ url_for('tutor_studio') }}">Tutor Studio</a>{% elif current_user.role == 'school_admin' %}<a class="header-pill" href="{{ url_for('school_admin') }}">School Workspace</a>{% else %}<a class="header-pill" href="{{ url_for('admin_courses') }}">Administration</a>{% endif %}
         <a class="header-pill" href="{{ url_for('logout') }}">Sign out</a>
       {% else %}
-        <a class="header-pill" href="{{ url_for('login', role='student') }}">Learner login</a>
-        <a class="header-pill" href="{{ url_for('login', role='parent') }}">Parent login</a>
+        <a class="header-pill" href="{{ url_for('login') }}">Login</a>
+        <a class="nav-subscribe" href="{{ url_for('register') }}">Create Free Account</a>
       {% endif %}
-      <a class="nav-subscribe" href="{{ url_for('subscribe') if current_user.is_authenticated else url_for('register') }}">Subscribe</a>
     </div>
   </header>
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% if messages %}<div class="flash-wrap">{% for category, message in messages %}<div class="flash flash-{{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}
   {% endwith %}
   <main>{% block content %}{% endblock %}</main>
-  <footer class="footer"><div class="footer-brand"><span class="brand-mark">E</span><strong>Elite Revision</strong></div><p>Learn. Practise. Prepare. Succeed.</p><span><a href="{{ url_for('resource_library') }}">Free learning library</a> · <a href="{{ url_for('schools') }}">For schools</a> · Cambridge International · Kenya CBC</span></footer>
+  <footer class="footer"><div class="footer-brand"><span class="brand-mark">E</span><strong>Elite Revision</strong></div><p>Learn. Practise. Prepare. Succeed.</p><span><a href="{{ url_for('resource_library') }}">Learning library</a> · <a href="{{ url_for('tutors') }}">Online tutors</a> · Cambridge International · Kenya CBC</span></footer>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>
 </html>

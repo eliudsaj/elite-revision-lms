@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ curriculum or 'All curricula' }} courses{% endblock %}
+{% block content %}
+{% from "visual_helpers.html" import course_cover %}
+<section class="catalog-page">
+  <header class="catalog-heading">
+    <span class="portal-eyebrow">LEARN. PRACTISE. PREPARE. SUCCEED.</span>
+    <h1>{% if curriculum %}{{ curriculum }}{% else %}Explore learning materials{% endif %}</h1>
+    <p>Browse Cambridge International and Kenya CBC courses, previews and revision resources.</p>
+    <nav class="catalog-switch" aria-label="Curriculum">
+      <a href="{{ url_for('course_catalog') }}" class="{{ 'is-active' if not curriculum else '' }}">All courses</a>
+      <a href="{{ url_for('cambridge_catalog') }}" class="{{ 'is-active' if curriculum == 'Cambridge International' else '' }}">Cambridge</a>
+      <a href="{{ url_for('cbc_catalog') }}" class="{{ 'is-active' if curriculum == 'Kenya CBC' else '' }}">Kenya CBC</a>
+    </nav>
+  </header>
+  <div class="catalog-grid">
+    {% for course in courses %}
+      <article class="catalog-card">
+        <div class="catalog-image-frame" data-image-fallback>
+          <img class="visual-image course-cover-image" src="{{ course_cover(course) }}" alt="{{ course.subject }} learning cover" width="600" height="360" loading="lazy" decoding="async">
+        </div>
+        <div class="catalog-card-copy">
+          <span class="catalog-level">{{ course.curriculum }} · {{ course.level }}</span>
+          <h2>{{ course.title }}</h2>
+          <p>{{ course.subject }} · {{ course.lessons|length }} learning modules</p>
+          <a class="portal-text-link" href="{{ url_for('resource_library', curriculum=course.curriculum) }}">Browse free resources →</a>
+        </div>
+      </article>
+    {% else %}
+      <p class="portal-empty">No published courses are available for this curriculum yet.</p>
+    {% endfor %}
+  </div>
+  <div class="catalog-diagnostic">
+    <div><strong>Try a free 5-question diagnostic</strong><span>Check your topic mastery before creating an account.</span></div>
+    <a href="{{ url_for('free_practice', curriculum='Cambridge International') }}">Cambridge practice</a>
+    <a href="{{ url_for('free_practice', curriculum='Kenya CBC') }}">Kenya CBC practice</a>
+  </div>
+  <div class="catalog-footer-links"><a href="{{ url_for('examinations') }}">Examination Centre →</a><a href="{{ url_for('resource_library') }}">Open resource library →</a></div>
+</section>
+{% endblock %}

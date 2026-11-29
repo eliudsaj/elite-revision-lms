@@ -52,6 +52,8 @@ The `/healthz` endpoint returns `{"status":"ok"}` without requiring a database q
 
 Administrators can manage courses at `/admin/courses` (or `/admin`), verify tutor profiles at `/admin/tutors`, review individual payments at `/admin/payments`, and approve school subscriptions or tutor payouts at `/admin/approvals`. Tutors can manage their own courses at `/tutor/materials`, update credentials and USD/KES 1-on-1 and group rates at `/tutor/profile`, and publish materials and manage tuition at `/tutor/studio`.
 
+The public welcome page is intentionally concise: it introduces the Cambridge and Kenya CBC learning offer, with links to learner registration, tutor onboarding and the curriculum catalogues. After signing in, learners use `/dashboard` as a searchable study portal with curriculum, grade/stage and subject filters, material cards, a one-to-one tutor link and quiz-score history.
+
 ## Demo data
 
 `DEMO_MODE` is **false by default**. To explicitly seed the demo accounts and sample Cambridge/CBC courses in a non-production environment:
@@ -78,7 +80,7 @@ Verified tutors can be booked in a learner's selected local time zone. Session t
 
 Published courses are available at `/courses`, with curriculum tracks at `/cambridge` and `/cbc`; the first lesson in each published course is available as a free preview, including its PDF materials. Lesson pages provide instant practice feedback and worked explanations. Visitors can start a free five-question Cambridge or Kenya CBC diagnostic at `/practice` from `/courses` or `/exams`, then create an account to save progress. Full revision packs unlock with an eligible plan. `/exams` and `/examinations` list published timed exam courses.
 
-The open resource library is available at `/resources`. It includes free sample notes, worked examples, video tutorial collections, original topical drills and downloadable past-paper previews for all seeded curriculum bands. Full mock-paper banks and bundles are access-controlled by an active Standard/Diaspora plan or an active Campus Pro/Enterprise school workspace. Resource completion tracking contributes to the verified educator ledger; configure the optional royalty rates in the environment. Tutors publish sanitized notes, validated YouTube/Vimeo/MP4 links, multiple-choice topical tests, and PDF packs from `/tutor/studio`. Uploaded PDFs are limited to 8 MB.
+The open resource library is available at `/resources`. It includes free sample notes, worked examples, video tutorial collections, original topical drills and downloadable past-paper previews for all seeded curriculum bands. Full mock-paper banks and bundles are access-controlled by an active Standard/Diaspora plan or an active Campus Pro/Enterprise school workspace. Resource completion tracking contributes to the verified educator ledger; configure the optional royalty rates in the environment. Verified tutors publish sanitized notes, validated YouTube/Vimeo/MP4 links, multiple-choice topical tests, PDF notes and past papers from `/tutor/studio`. PDF, DOC and DOCX uploads are limited to 8 MB, stored under `static/uploads/materials/` with generated safe filenames, and served through an authenticated download route rather than the public static-file handler. Tutors can edit or delete their own published materials from the studio.
 
 ### School workspaces
 
@@ -96,5 +98,5 @@ Plans are configured in `app.py` in USD and KES. Configure payment providers and
 pytest
 ```
 
-The test suite uses isolated in-memory SQLite databases and covers idempotent curriculum and resource seeding, free/locked library access, interactive resource grading, tutor material publishing and video URL validation, 1-on-1 and group tuition, school onboarding and payments, tenant-scoped assignments and reports, guest diagnostics, registration, parent-child linking, course/lesson authoring, PDF materials, exam grading, dashboard revision suggestions, and subscription activation.
+The test suite uses isolated in-memory SQLite databases and covers idempotent curriculum and resource seeding, the focused public welcome page, learner material filtering and score history, free/locked library access, interactive resource grading, authenticated tutor material upload/edit/delete/download, video URL validation, 1-on-1 and group tuition, school onboarding and payments, tenant-scoped assignments and reports, guest diagnostics, registration, parent-child linking, course/lesson authoring, PDF materials, exam grading, and subscription activation.
 # elite-revision-lms

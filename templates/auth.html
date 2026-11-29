@@ -4,7 +4,7 @@
 <section class="auth-page"><div class="auth-card"><span class="eyebrow dark-eyebrow">{{ 'YOUR LEARNING JOURNEY STARTS HERE' if mode == 'register' else 'GOOD TO HAVE YOU BACK' }}</span><h1>{{ 'Create your account' if mode == 'register' else 'Welcome back' }}</h1><p>{{ 'Join learners and families studying around the world.' if mode == 'register' else 'Sign in to pick up where you left off.' }}</p>
 <form method="post" class="form-stack">
   {% if mode == 'register' %}
-    <label>Account type<select name="role" id="account-role"><option value="student">Learner</option><option value="parent">Parent</option><option value="tutor">Tutor</option><option value="admin">Administrator</option></select></label>
+    <label>Account type<select name="role" id="account-role"><option value="student" {{ 'selected' if request.args.get('role', 'student') == 'student' else '' }}>Learner</option><option value="parent" {{ 'selected' if request.args.get('role') == 'parent' else '' }}>Parent</option><option value="tutor" {{ 'selected' if request.args.get('role') == 'tutor' else '' }}>Tutor</option><option value="admin" {{ 'selected' if request.args.get('role') == 'admin' else '' }}>Administrator</option></select></label>
     <label>Full name<input name="full_name" autocomplete="name" required></label>
   {% endif %}
   <label>Email address<input name="email" type="email" autocomplete="email" required></label>

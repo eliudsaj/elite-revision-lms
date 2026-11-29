@@ -1,6 +1,7 @@
 import os
 import re
 import secrets
+import mimetypes
 import click
 from threading import Lock
 from functools import wraps
@@ -12,7 +13,7 @@ from io import BytesIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from flask import Flask, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
 from flask_login import (
     LoginManager,
     UserMixin,
@@ -27,7 +28,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy import UniqueConstraint, and_, inspect as sqlalchemy_inspect, or_, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -58,6 +59,7 @@ RESOURCE_TYPES = {
     "study_notes": "Study notes",
     "video_tutorial": "Video tutorial",
     "topical_test": "Topical practice test",
+    "pdf_notes": "PDF notes",
     "past_paper": "Past paper & marking scheme",
 }
 CURRICULUM_TAXONOMY = {
@@ -638,6 +640,7 @@ class ResourceItem(db.Model):
     practice_json = db.Column(db.JSON)
     pdf_data = db.Column(db.LargeBinary)
     pdf_filename = db.Column(db.String(255))
+    file_path = db.Column(db.String(500))
     is_published = db.Column(db.Boolean, nullable=False, default=False)
     is_free = db.Column(db.Boolean, nullable=False, default=True)
     view_count = db.Column(db.Integer, nullable=False, default=0)
@@ -795,12 +798,17 @@ def create_app(test_config=None):
         CONTENT_ROYALTY_USD=Decimal(os.environ.get("CONTENT_ROYALTY_USD", "0.05")),
         CONTENT_ROYALTY_KES=Decimal(os.environ.get("CONTENT_ROYALTY_KES", "6")),
         MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+        MATERIAL_UPLOAD_MAX_BYTES=8 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"},
     )
     if test_config:
         app.config.update(test_config)
+    app.config.setdefault(
+        "MATERIAL_UPLOAD_FOLDER",
+        os.path.join(app.static_folder, "uploads", "materials"),
+    )
     if any(
         not Decimal(str(app.config[key])).is_finite()
         or Decimal(str(app.config[key])) < 0
@@ -842,6 +850,8 @@ def create_app(test_config=None):
 
     @app.before_request
     def initialize_curriculum_content():
+        if request.path.startswith("/static/uploads/materials/"):
+            abort(404)
         if request.endpoint in {"static", "healthz"} or app.extensions.get(
             "curriculum_content_ready"
         ):
@@ -895,7 +905,6 @@ def create_app(test_config=None):
         return redirect(url_for(destination))
 
     def render_catalog(curriculum="", limit=None):
-        published_courses = Course.query.filter_by(is_published=True).order_by(Course.id).all()
         courses_query = Course.query.filter_by(is_published=True)
         if curriculum in ("Cambridge International", "Kenya CBC"):
             courses_query = courses_query.filter_by(curriculum=curriculum)
@@ -903,41 +912,12 @@ def create_app(test_config=None):
         if limit is not None:
             courses_query = courses_query.limit(limit)
         courses = courses_query.all()
-        english_course = next(
-            (course for course in published_courses
-             if course.subject == "English" and course.curriculum == "Cambridge International"),
-            next((course for course in published_courses if course.subject == "English"), None),
-        )
-        math_course = next(
-            (course for course in published_courses
-             if course.subject == "Mathematics" and course.curriculum == "Cambridge International"),
-            next((course for course in published_courses if course.subject == "Mathematics"), None),
-        )
-        science_course = next(
-            (course for course in published_courses if course.subject in {"Science", "Biology"}),
-            english_course or math_course,
-        )
-        preview_subjects = [
-            {"course": english_course, "percent": 83, "label": "English — Cambridge · Stage 6"},
-            {"course": math_course, "percent": 71, "label": "Mathematics — Cambridge · Stage 6"},
-        ]
-        preview_topics = []
-        for title, course in zip(
-            ("Inference", "Vocabulary", "Retrieval", "Evidence"),
-            (english_course, english_course, math_course, science_course),
-        ):
-            if course and course.lessons:
-                preview_topics.append({
-                    "title": title,
-                    "course": course,
-                    "lesson": course.lessons[0],
-                })
+        if request.endpoint == "index":
+            return render_template("index.html")
         return render_template(
-            "index.html",
+            "course_catalog.html",
             courses=courses,
             curriculum=curriculum,
-            preview_subjects=preview_subjects,
-            preview_topics=preview_topics,
         )
 
     @app.get("/")
@@ -1008,6 +988,45 @@ def create_app(test_config=None):
             )
             or has_full_library_access(current_user)
         )
+
+    def store_material_upload(uploaded):
+        original_name = secure_filename(uploaded.filename or "")
+        extension = os.path.splitext(original_name)[1].lower()
+        allowed_signatures = {
+            ".pdf": lambda data: data.startswith(b"%PDF-"),
+            ".doc": lambda data: data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+            ".docx": lambda data: data.startswith(b"PK\x03\x04"),
+        }
+        if not original_name or extension not in allowed_signatures:
+            raise ValueError("Choose a PDF, DOC or DOCX file.")
+        data = uploaded.read(current_app.config["MATERIAL_UPLOAD_MAX_BYTES"] + 1)
+        if len(data) > current_app.config["MATERIAL_UPLOAD_MAX_BYTES"]:
+            raise ValueError("The uploaded file must be no larger than 8 MB.")
+        if not data or not allowed_signatures[extension](data):
+            raise ValueError("The uploaded file does not match its file type.")
+
+        upload_folder = current_app.config["MATERIAL_UPLOAD_FOLDER"]
+        os.makedirs(upload_folder, exist_ok=True)
+        stored_name = f"{secrets.token_hex(16)}_{original_name[:180]}"
+        absolute_path = os.path.join(upload_folder, stored_name)
+        with open(absolute_path, "xb") as destination:
+            destination.write(data)
+        relative_path = os.path.relpath(
+            absolute_path, current_app.static_folder
+        ).replace(os.sep, "/")
+        return relative_path, original_name[:255]
+
+    def remove_material_upload(relative_path):
+        if not relative_path:
+            return
+        upload_root = os.path.realpath(current_app.config["MATERIAL_UPLOAD_FOLDER"])
+        absolute_path = os.path.realpath(
+            os.path.join(current_app.static_folder, relative_path)
+        )
+        if os.path.commonpath((upload_root, absolute_path)) != upload_root:
+            raise ValueError("Refusing to remove a material file outside the upload directory.")
+        if os.path.isfile(absolute_path):
+            os.remove(absolute_path)
 
     @app.get("/resources")
     def resource_library():
@@ -1142,6 +1161,10 @@ def create_app(test_config=None):
         resource = db.session.get(ResourceItem, resource_id)
         if resource is None or not resource.is_published:
             abort(404)
+        if resource.file_path:
+            if not current_user.is_authenticated:
+                return redirect(url_for("login", next=request.url))
+            return redirect(url_for("download_material", resource_id=resource.id))
         if not resource_visible_to_user(resource):
             flash("Upgrade to unlock the complete downloadable revision pack.", "info")
             return redirect(url_for("pricing"))
@@ -1154,6 +1177,34 @@ def create_app(test_config=None):
         filename = resource.pdf_filename or secure_filename(f"{resource.title}.pdf")
         return send_file(
             BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True,
+            download_name=filename,
+        )
+
+    @app.get("/materials/<int:resource_id>/download")
+    @login_required
+    def download_material(resource_id):
+        resource = ResourceItem.query.filter_by(
+            id=resource_id, is_published=True
+        ).first_or_404()
+        is_author = (
+            current_user.role == "tutor"
+            and resource.author_id == current_user.id
+        )
+        if current_user.role == "student":
+            if not resource_visible_to_user(resource):
+                flash("Upgrade to unlock this complete downloadable revision pack.", "info")
+                return redirect(url_for("pricing"))
+        elif current_user.role != "admin" and not is_author:
+            abort(403)
+        if not resource.file_path:
+            abort(404)
+        filename = resource.pdf_filename or "learning-material"
+        mimetype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        return send_from_directory(
+            current_app.static_folder,
+            resource.file_path,
+            mimetype=mimetype,
+            as_attachment=True,
             download_name=filename,
         )
 
@@ -1303,8 +1354,10 @@ def create_app(test_config=None):
             content_html = ""
             video_url = None
             practice_json = None
-            pdf_data = None
+            file_path = None
             pdf_filename = None
+            uploaded = request.files.get("material_file") or request.files.get("pdf_file")
+
             if resource_type == "study_notes":
                 notes = request.form.get("notes_html", "").strip()
                 examples = request.form.get("worked_example", "").strip()
@@ -1343,19 +1396,23 @@ def create_app(test_config=None):
                 content_html = sanitize_rich_text(
                     request.form.get("content_html", "Choose an answer to check your understanding.")
                 )
-            else:
-                uploaded = request.files.get("pdf_file")
-                if not uploaded or not uploaded.filename or not uploaded.filename.lower().endswith(".pdf"):
-                    flash("Upload a PDF revision pack or marking scheme.", "error")
+            elif resource_type in {"pdf_notes", "past_paper"}:
+                if not uploaded or not uploaded.filename:
+                    flash("Upload a PDF, DOC or DOCX learning material.", "error")
                     return redirect(url_for("tutor_studio"))
-                pdf_data = uploaded.read(8 * 1024 * 1024 + 1)
-                if len(pdf_data) > 8 * 1024 * 1024 or not pdf_data.startswith(b"%PDF-"):
-                    flash("The upload must be a valid PDF no larger than 8 MB.", "error")
-                    return redirect(url_for("tutor_studio"))
-                pdf_filename = secure_filename(uploaded.filename)
                 content_html = sanitize_rich_text(
-                    request.form.get("past_paper_notes", "Original practice paper and marking scheme.")
+                    request.form.get(
+                        "past_paper_notes",
+                        request.form.get("content_html", "Original revision material."),
+                    )
                 )
+
+            if uploaded and uploaded.filename:
+                try:
+                    file_path, pdf_filename = store_material_upload(uploaded)
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("tutor_studio"))
 
             item = ResourceItem(
                 author_id=current_user.id,
@@ -1368,40 +1425,152 @@ def create_app(test_config=None):
                 content_html=content_html,
                 video_url=video_url,
                 practice_json=practice_json,
-                pdf_data=pdf_data,
+                file_path=file_path,
                 pdf_filename=pdf_filename,
                 is_free=request.form.get("is_free") == "on",
                 is_published=True,
             )
             db.session.add(item)
-            db.session.commit()
+            try:
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                remove_material_upload(file_path)
+                raise
             flash("Your learning material is now published in the free resource library.", "success")
             return redirect(url_for("tutor_studio"))
 
         materials = ResourceItem.query.filter_by(author_id=tutor.user_id).order_by(
             ResourceItem.created_at.desc()
         ).all()
-        earnings = _tutor_earnings(tutor)
-        payouts = TutorPayout.query.filter_by(tutor_id=tutor.id).order_by(
-            TutorPayout.requested_at.desc()
-        ).limit(20).all()
-        completed_sessions = TuitionBooking.query.filter_by(
-            tutor_id=tutor.id, status="completed"
-        ).order_by(TuitionBooking.scheduled_utc.desc()).limit(20).all()
-        group_sessions = TutorGroupSession.query.filter_by(
-            tutor_id=tutor.id
-        ).order_by(TutorGroupSession.scheduled_utc.desc()).limit(20).all()
         return render_template(
             "tutor_studio.html",
             tutor=tutor,
             materials=materials,
-            earnings=earnings,
-            payouts=payouts,
-            completed_sessions=completed_sessions,
-            group_sessions=group_sessions,
             taxonomy=CURRICULUM_TAXONOMY,
             resource_types=RESOURCE_TYPES,
         )
+
+    @app.route(
+        "/tutor/studio/materials/<int:resource_id>/edit",
+        methods=["GET", "POST"],
+    )
+    @roles_required("tutor")
+    def edit_tutor_material(resource_id):
+        resource = ResourceItem.query.filter_by(
+            id=resource_id, author_id=current_user.id
+        ).first_or_404()
+        if request.method == "POST":
+            title = request.form.get("title", "").strip()
+            curriculum = request.form.get("curriculum", "")
+            level = request.form.get("level", "").strip()
+            subject = request.form.get("subject", "").strip()
+            resource_type = request.form.get("resource_type", "")
+            valid_subjects = {
+                item for band in CURRICULUM_TAXONOMY.get(curriculum, {}).values()
+                for item in band
+            }
+            if (
+                not title or len(title) > 180 or not level or len(level) > 100
+                or subject not in valid_subjects or resource_type not in RESOURCE_TYPES
+            ):
+                flash("Enter a title, valid curriculum, grade, subject and material type.", "error")
+                return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+
+            video_url = None
+            practice_json = None
+            if resource_type == "video_tutorial":
+                try:
+                    video_url = normalize_video_embed_url(request.form.get("video_url", ""))
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+            elif resource_type == "topical_test":
+                question = request.form.get("question_text", "").strip()
+                options = [
+                    request.form.get(f"option_{letter.lower()}", "").strip()
+                    for letter in "ABCD"
+                ]
+                correct = request.form.get("correct_option", "")
+                if not question or not all(options) or correct not in {"A", "B", "C", "D"}:
+                    flash("A practice quiz needs a question, four options and a correct answer.", "error")
+                    return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+                practice_json = {
+                    "question": question,
+                    "options": options,
+                    "correct": correct,
+                    "explanation": request.form.get("explanation", "").strip(),
+                }
+
+            uploaded = request.files.get("material_file")
+            has_upload = bool(uploaded and uploaded.filename)
+            if (
+                resource_type in {"pdf_notes", "past_paper"}
+                and not has_upload and not resource.file_path and not resource.pdf_data
+            ):
+                flash("Upload a PDF, DOC or DOCX learning material.", "error")
+                return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+
+            old_file_path = resource.file_path
+            new_file_path = None
+            if has_upload:
+                try:
+                    new_file_path, new_filename = store_material_upload(uploaded)
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+                resource.file_path = new_file_path
+                resource.pdf_filename = new_filename
+
+            resource.title = title
+            resource.curriculum = curriculum
+            resource.level = level
+            resource.subject = subject
+            resource.resource_type = resource_type
+            resource.description = request.form.get("description", "").strip()[:500]
+            resource.video_url = video_url
+            resource.practice_json = practice_json
+            if resource_type == "study_notes":
+                resource.content_html = sanitize_rich_text(request.form.get("content_html", ""))
+            elif resource_type == "video_tutorial":
+                resource.content_html = sanitize_rich_text(request.form.get("content_html", ""))
+            elif resource_type == "topical_test":
+                resource.content_html = sanitize_rich_text(request.form.get("content_html", ""))
+            else:
+                resource.content_html = sanitize_rich_text(
+                    request.form.get("content_html", "")
+                )
+            resource.is_free = request.form.get("is_free") == "on"
+            try:
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                remove_material_upload(new_file_path)
+                raise
+            if has_upload and old_file_path:
+                remove_material_upload(old_file_path)
+            flash("Your learning material was updated.", "success")
+            return redirect(url_for("tutor_studio"))
+
+        return render_template(
+            "tutor_material_edit.html",
+            resource=resource,
+            taxonomy=CURRICULUM_TAXONOMY,
+            resource_types=RESOURCE_TYPES,
+        )
+
+    @app.post("/tutor/studio/materials/<int:resource_id>/delete")
+    @roles_required("tutor")
+    def delete_tutor_material(resource_id):
+        resource = ResourceItem.query.filter_by(
+            id=resource_id, author_id=current_user.id
+        ).first_or_404()
+        stored_path = resource.file_path
+        db.session.delete(resource)
+        db.session.commit()
+        remove_material_upload(stored_path)
+        flash("Your material was deleted.", "success")
+        return redirect(url_for("tutor_studio"))
 
     def _tutor_earnings(tutor):
         completed_usage = db.session.query(
@@ -2834,121 +3003,64 @@ def create_app(test_config=None):
     @app.route("/dashboard")
     @login_required
     def dashboard():
+        if current_user.role != "student":
+            destinations = {
+                "parent": "parent_report",
+                "tutor": "tutor_studio",
+                "admin": "admin_courses",
+                "school_admin": "school_admin",
+            }
+            destination = destinations.get(current_user.role)
+            if destination:
+                return redirect(url_for(destination))
+            abort(403)
         if current_user.role == "student" and not current_user.student_link_code:
             current_user.student_link_code = new_student_link_code()
             db.session.commit()
-        courses = current_user.enrolled_courses
-        progress = {}
-        for course in courses:
-            lesson_ids = [lesson.id for lesson in course.lessons]
-            completed = LessonProgress.query.filter(
-                LessonProgress.student_id == current_user.id,
-                LessonProgress.lesson_id.in_(lesson_ids or [-1]),
-            ).count()
-            progress[course.id] = (completed, len(lesson_ids))
+        curriculum = request.args.get("curriculum", "").strip()
+        if curriculum and curriculum not in CURRICULUM_TAXONOMY:
+            abort(400)
+        level = request.args.get("level", "").strip()
+        subject = request.args.get("subject", "").strip()
+        if len(level) > 100 or len(subject) > 100:
+            abort(400)
+
+        materials_query = ResourceItem.query.filter_by(is_published=True)
+        if curriculum:
+            materials_query = materials_query.filter_by(curriculum=curriculum)
+        if level:
+            materials_query = materials_query.filter_by(level=level)
+        if subject:
+            materials_query = materials_query.filter(ResourceItem.subject.ilike(f"%{subject}%"))
+        materials = []
+        for resource_type in RESOURCE_TYPES:
+            materials.extend(
+                materials_query.filter_by(resource_type=resource_type).order_by(
+                    ResourceItem.created_at.desc(), ResourceItem.title
+                ).limit(12).all()
+            )
+        materials.sort(
+            key=lambda item: (
+                item.curriculum, item.level, item.subject, item.title
+            )
+        )
+        levels_query = db.session.query(ResourceItem.level).filter_by(is_published=True)
+        if curriculum:
+            levels_query = levels_query.filter_by(curriculum=curriculum)
+        levels = [row[0] for row in levels_query.distinct().order_by(ResourceItem.level).all()]
         attempts = ExamAttempt.query.filter_by(student_id=current_user.id).order_by(
             ExamAttempt.completed_at.desc()
-        ).limit(5).all()
-        all_attempts = ExamAttempt.query.filter_by(student_id=current_user.id).all()
-        average_score = (
-            round(sum(attempt.score_percent for attempt in all_attempts) / len(all_attempts))
-            if all_attempts else 0
-        )
-        completed_count = sum(completed for completed, _ in progress.values())
-        total_topics = sum(total for _, total in progress.values())
-        legacy_bookings = TutorBooking.query.filter_by(
-            student_id=current_user.id, status="upcoming"
-        ).order_by(TutorBooking.scheduled_utc).limit(3).all()
-        tuition_bookings = TuitionBooking.query.filter_by(
-            student_id=current_user.id, status="confirmed"
-        ).filter(
-            TuitionBooking.scheduled_utc >= datetime.now(timezone.utc).replace(tzinfo=None)
-        ).order_by(TuitionBooking.scheduled_utc).limit(3).all()
-        bookings = sorted(
-            [*legacy_bookings, *tuition_bookings],
-            key=lambda booking: booking.scheduled_utc,
-        )[:3]
-        lesson_ids = [lesson.id for course in courses for lesson in course.lessons]
-        latest_scores = {}
-        if lesson_ids:
-            lesson_attempts = ExamAttempt.query.filter(
-                ExamAttempt.student_id == current_user.id,
-                ExamAttempt.lesson_id.in_(lesson_ids),
-            ).order_by(ExamAttempt.completed_at.desc()).all()
-            for attempt in lesson_attempts:
-                latest_scores.setdefault(attempt.lesson_id, attempt.score_percent)
-        recommended = [
-            {"lesson": lesson, "course": lesson.course, "score": latest_scores[lesson.id]}
-            for course in courses for lesson in course.lessons
-            if lesson.id in latest_scores and latest_scores[lesson.id] < 60
-        ]
-        fallback_recommended = []
-        if not recommended:
-            fallback_labels = ("Inference", "Vocabulary", "Retrieval", "Evidence")
-            available_lessons = []
-            seen_lesson_ids = set()
-            for course in courses:
-                for lesson in course.lessons:
-                    if lesson.id not in seen_lesson_ids:
-                        seen_lesson_ids.add(lesson.id)
-                        available_lessons.append((lesson, course))
-            fallback_recommended = [
-                {"title": label, "lesson": lesson, "course": course}
-                for label, (lesson, course) in zip(fallback_labels, available_lessons)
-            ]
-        subscriptions = Subscription.query.filter_by(student_id=current_user.id).first()
-        subject_progress = [
-            {
-                "course": course,
-                "completed": progress[course.id][0],
-                "total": progress[course.id][1],
-                "percent": round(
-                    progress[course.id][0] * 100 / progress[course.id][1]
-                ) if progress[course.id][1] else 0,
-            }
-            for course in courses
-        ]
-        available_courses = Course.query.filter_by(is_published=True).all()
-        track_labels = []
-        curriculum_labels = []
-        level_labels = []
-        for course in courses:
-            curriculum_label = (
-                "CAMBRIDGE" if course.curriculum == "Cambridge International" else "KENYA CBC"
-            )
-            if curriculum_label not in curriculum_labels:
-                curriculum_labels.append(curriculum_label)
-            if course.level.upper() not in level_labels:
-                level_labels.append(course.level.upper())
-            track_label = f"{curriculum_label} · {course.level.upper()}"
-            if track_label not in track_labels:
-                track_labels.append(track_label)
-        dashboard_eyebrow = "LEARNER DASHBOARD"
-        if len(curriculum_labels) == 1:
-            dashboard_eyebrow += " · " + curriculum_labels[0]
-            if level_labels:
-                dashboard_eyebrow += " · " + " · ".join(level_labels[:2])
-        elif track_labels:
-            dashboard_eyebrow += " · " + " · ".join(track_labels[:2])
-        plan_name = (
-            "Diaspora Tuition Plan"
-            if subscriptions and subscriptions.plan_key == "diaspora"
-            else subscriptions.plan_name if subscriptions else "Basic plan"
-        )
+        ).limit(10).all()
         return render_template(
-            "dashboard.html", courses=courses, progress=progress, attempts=attempts,
-            average_score=average_score, completed_count=completed_count,
-            total_topics=total_topics,
-            bookings=bookings, available_courses=available_courses,
-            subject_progress=subject_progress, recommended=recommended,
-            fallback_recommended=fallback_recommended,
-            tests_taken=len(all_attempts), areas_to_revise=len(recommended),
-            study_streak=current_user.study_streak_days,
-            streak_days=current_user.study_streak_days,
-            plan_name=plan_name,
+            "dashboard.html",
             learner=current_user,
-            dashboard_eyebrow=dashboard_eyebrow,
-            subscription=subscriptions,
+            materials=materials,
+            levels=levels,
+            curriculum=curriculum,
+            level=level,
+            subject=subject,
+            resource_types=RESOURCE_TYPES,
+            attempts=attempts,
         )
 
     @app.post("/course/<int:course_id>/enroll")
@@ -3185,7 +3297,10 @@ def create_app(test_config=None):
                 "amount_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
                 "amount_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
             },
-            "resource_items": {"practice_json": "JSON"},
+            "resource_items": {
+                "practice_json": "JSON",
+                "file_path": "VARCHAR(500)",
+            },
             "school_assignments": {"questions_json": "JSON NOT NULL DEFAULT '[]'"},
         }
         with db.engine.begin() as connection:
@@ -4326,6 +4441,16 @@ def seed_resource_library_data():
                 description=f"Free sample notes and worked examples from {course.title}.",
                 content_html=lesson_notes,
                 course_id=course.id, lesson_id=lesson.id,
+            )
+            add_resource(
+                curriculum=course.curriculum, level=course.level, subject=course.subject,
+                title=f"{lesson.title} — PDF revision notes",
+                resource_type="pdf_notes",
+                description=f"Downloadable revision notes and worked examples from {course.title}.",
+                content_html=lesson_notes,
+                course_id=course.id,
+                lesson_id=lesson.id,
+                pdf_filename=secure_filename(f"{lesson.title}-revision-notes.pdf"),
             )
             add_resource(
                 curriculum=course.curriculum, level=course.level, subject=course.subject,

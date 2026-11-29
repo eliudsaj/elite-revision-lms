@@ -1,4 +1,5 @@
 from io import BytesIO
+import os
 
 import pytest
 from datetime import datetime, timedelta, timezone
@@ -54,51 +55,45 @@ def login(client, email="student@eliterevision.test", password="Learn123!"):
 def test_seeded_homepage_and_student_login(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert b"Learn. Practise." in response.data
-    assert b"Fractions" in response.data
+    assert b"Trusted Cambridge &amp; Kenya CBC Revision Materials and Online Tutors" in response.data
+    assert b"Curated Notes &amp; Past Papers" in response.data
+    assert b"dashboard-preview" not in response.data
     response = login(client)
     assert response.status_code == 200
-    assert b"My subjects" in response.data
-    assert b"LEARNER DASHBOARD \xc2\xb7 CAMBRIDGE \xc2\xb7 STAGE 6" in response.data
+    assert b"My Study Portal" in response.data
+    assert b"Study materials" in response.data
+    assert b"Grade / Stage" in response.data
 
 
-def test_homepage_dashboard_preview_and_single_navigation(client):
+def test_homepage_is_focused_and_has_single_clean_navigation(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert b"Hello, Amani" in response.data
-    assert b"83%" in response.data
-    assert b"71%" in response.data
-    assert b"My subjects" in response.data
-    assert b"Recommended revision" in response.data
-    assert b"showcase-photo-image" in response.data
-    assert b"photo-1522202176988-66273c2fd55f" in response.data
-    assert b"6-Day Study Streak" in response.data
-    assert b"preview-feature-chips" in response.data
-    assert b"Start Revising Free" in response.data
+    assert b"Trusted Cambridge &amp; Kenya CBC Revision Materials and Online Tutors" in response.data
+    assert b"Student Sign Up / Login" in response.data
+    assert b"Join as a Tutor" in response.data
+    assert b"Curated Notes &amp; Past Papers" in response.data
+    assert b"Video Tutorials &amp; Practice Quizzes" in response.data
+    assert b"Verified Online Tutors Across Time Zones" in response.data
+    assert b"Hello, Amani" not in response.data
+    assert b"dashboard_preview.html" not in response.data
+    assert b"course-card" not in response.data
     assert b"$12 USD" not in response.data
     assert b"Paybill" not in response.data
-    assert response.data.count(b'loading="lazy"') >= 8
-    assert b'width="900" height="600"' in response.data
-    assert b'width="600" height="360"' in response.data
-    assert response.data.count(b'<nav class="main-nav">') == 1
-    assert b"Learner login" in response.data
-    assert b"Parent login" in response.data
+    assert response.data.count(b'<nav class="main-nav"') == 1
+    assert b">Login</a>" in response.data
+    assert b"Create Free Account" in response.data
+    assert b'aria-controls="primary-navigation"' in response.data
     dashboard = login(client)
     assert dashboard.status_code == 200
-    assert b"Start Revising Free" in dashboard.data
+    assert b"Study materials" in dashboard.data
     assert b"$12 USD" not in dashboard.data
     assert b"KES 1500" not in dashboard.data
 
-    skin = client.get("/static/dashboard-skin.css")
+    skin = client.get("/static/portal.css")
     assert skin.status_code == 200
-    assert b"#F4F7F5" in skin.data
-    assert b"#0B5D43" in skin.data
+    assert b"#F4F7F5" in skin.data and b"#0B5D43" in skin.data
     assert b"@media (min-width: 768px)" in skin.data
-    assert b".menu-toggle { display: none !important; }" in skin.data
-    assert b"object-fit: cover" in skin.data
     assert b"prefers-reduced-motion" in skin.data
-    script = client.get("/static/app.js")
-    assert b"showFallback" in script.data
 
 
 def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
@@ -111,9 +106,9 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
     with app.app_context():
         db.create_all()
     try:
-        response = app.test_client().get("/")
+        response = app.test_client().get("/courses")
         assert response.status_code == 200
-        assert response.data.count(b'class="course-card"') == 6
+        assert response.data.count(b'class="catalog-card"') == 6
         with app.app_context():
             courses = Course.query.order_by(Course.id).all()
             assert len(courses) == 6
@@ -526,30 +521,39 @@ def test_parent_can_book_for_linked_child(client):
         assert booking.duration_minutes == 30
 
 
-def test_dashboard_recommends_low_scoring_lessons(client):
+def test_learner_portal_filters_materials_and_keeps_quiz_scores(client):
+    login(client)
+    response = client.get(
+        "/dashboard?curriculum=Cambridge%20International&subject=English"
+    )
+    assert response.status_code == 200
+    assert b"Free English starter notes" in response.data
+    assert b"Free Mathematics starter notes" not in response.data
+    assert b"Book a 1-on-1 Tutor" in response.data
+    assert b"My Quiz Scores" in response.data
+    assert b"Equivalent &amp; Improper Fractions" in response.data
+    assert b"40%" in response.data
+    stage_results = client.get("/dashboard?level=Stage%206")
+    assert stage_results.status_code == 200
+    assert b"Stage 6" in stage_results.data
+    assert b"Algebraic Expressions" not in stage_results.data
+
+
+def test_learner_dashboard_is_a_clean_material_catalogue(client):
     login(client)
     response = client.get("/dashboard")
     assert response.status_code == 200
-    assert b"Recommended revision" in response.data
-    assert b"Understanding fractions" in response.data
-    assert b"Revise" in response.data
+    assert b'name="curriculum"' in response.data
+    assert b'name="level"' in response.data
+    assert b'name="subject"' in response.data
+    assert b"PDF Notes" in response.data
+    assert b"Video Tutorial" in response.data
+    assert b"Practice Quiz" in response.data
+    assert b"Open Material" in response.data
+    assert b"Recommended revision" not in response.data
 
 
-def test_learner_dashboard_uses_visual_welcome_kpis_subjects_and_revision(client):
-    login(client)
-    response = client.get("/dashboard")
-    assert response.status_code == 200
-    assert b"welcome-avatar" in response.data
-    assert b"Resume Lesson" in response.data
-    assert response.data.count(b'class="kpi-icon kpi-') == 4
-    assert response.data.count(b'class="visual-image subject-cover"') == 2
-    assert b"revision-skill-icon" in response.data
-    assert b'class="button revise-button"' in response.data
-    assert b"6-Day Study Streak" in response.data
-    assert b"Basic plan" in response.data
-
-
-def test_recommendation_clears_after_latest_score_reaches_sixty(client):
+def test_quiz_score_history_shows_updated_result_without_revision_widgets(client):
     login(client)
     with client.application.app_context():
         lesson = Lesson.query.filter(
@@ -561,7 +565,9 @@ def test_recommendation_clears_after_latest_score_reaches_sixty(client):
         db.session.commit()
     response = client.get("/dashboard")
     assert response.status_code == 200
-    assert b"No topics below 60% yet" in response.data
+    assert b"My Quiz Scores" in response.data
+    assert b"80%" in response.data
+    assert b"Recommended revision" not in response.data
 
 
 def test_demo_role_switcher_and_disabled_mode(client):
@@ -797,7 +803,7 @@ def test_mpesa_submission_requires_admin_approval_to_activate_plan(client):
         assert PaymentSubmission.query.one().status == "approved"
     client.get("/logout")
     login(client)
-    assert b"Diaspora Tuition Plan" in client.get("/dashboard").data
+    assert b"Study materials" in client.get("/dashboard").data
 
 
 def test_resource_library_free_previews_practice_and_upgrade_gates(client):
@@ -868,11 +874,11 @@ def test_resource_school_pricing_and_workspace_pages_render(client):
     ):
         response = client.get(path)
         assert response.status_code == 200, path
-        assert response.data.count(b'<nav class="main-nav">') == 1, path
+        assert response.data.count(b'<nav class="main-nav"') == 1, path
     login(client)
     dashboard = client.get("/dashboard")
     assert dashboard.status_code == 200
-    assert b"Start Revising Free" in dashboard.data
+    assert b"Study materials" in dashboard.data
     assert b"$12 USD" not in dashboard.data
     client.get("/logout")
     login(client, "tutor@eliterevision.test")
@@ -886,7 +892,7 @@ def test_verified_tutor_can_publish_sanitized_material_and_embed_video(client):
     login(client, "tutor@eliterevision.test")
     response = client.get("/tutor/studio")
     assert response.status_code == 200
-    assert b"Tutor & content creator studio" in response.data
+    assert b"Tutor Material Studio" in response.data
     response = client.post("/tutor/studio", data={
         "action": "publish",
         "title": "Stage 6 inference notes",
@@ -972,12 +978,24 @@ def test_verified_tutor_can_publish_sanitized_material_and_embed_video(client):
         pdf_resource = ResourceItem.query.filter_by(
             title="Stage 6 printable practice paper"
         ).one()
-        assert pdf_resource.pdf_data.startswith(b"%PDF-1.4")
+        assert pdf_resource.file_path.endswith(".pdf")
+        assert os.path.isfile(
+            os.path.join(client.application.static_folder, pdf_resource.file_path)
+        )
         pdf_resource_id = pdf_resource.id
-    pdf_response = client.get(f"/resources/{pdf_resource_id}/download")
+    pdf_response = client.get(
+        f"/resources/{pdf_resource_id}/download", follow_redirects=True
+    )
     assert pdf_response.status_code == 200
     assert pdf_response.mimetype == "application/pdf"
     assert pdf_response.data.startswith(b"%PDF-1.4")
+    client.post(
+        f"/tutor/studio/materials/{pdf_resource_id}/delete",
+        follow_redirects=True,
+    )
+    assert not os.path.exists(
+        os.path.join(client.application.static_folder, pdf_resource.file_path)
+    )
 
     response = client.post("/tutor/studio", data={
         "title": "Unsafe video",
@@ -988,6 +1006,81 @@ def test_verified_tutor_can_publish_sanitized_material_and_embed_video(client):
         "video_url": "https://evil.example/track",
     }, follow_redirects=True)
     assert b"Use a direct YouTube, Vimeo, or HTTPS MP4 video link." in response.data
+
+
+def test_tutor_material_upload_edit_delete_and_authenticated_download(client):
+    login(client, "tutor@eliterevision.test")
+    response = client.post(
+        "/tutor/studio",
+        data={
+            "title": "Grade 8 revision document",
+            "resource_type": "pdf_notes",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 8",
+            "subject": "Mathematics",
+            "description": "A concise revision document.",
+            "content_html": "Review algebraic expressions.",
+            "material_file": (
+                BytesIO(b"PK\x03\x04word document contents"),
+                "../../grade-eight-notes.docx",
+            ),
+            "is_free": "on",
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert b"Grade 8 revision document" in response.data
+    assert b"Edit" in response.data and b"Delete" in response.data
+    with client.application.app_context():
+        material = ResourceItem.query.filter_by(
+            title="Grade 8 revision document"
+        ).one()
+        material_id = material.id
+        stored_path = material.file_path
+        assert stored_path.startswith("uploads/materials/")
+        assert ".." not in stored_path
+        stored_file = os.path.join(client.application.static_folder, stored_path)
+        assert os.path.isfile(stored_file)
+        assert material.pdf_filename == "grade-eight-notes.docx"
+
+    direct_file = client.get("/static/" + stored_path)
+    assert direct_file.status_code == 404
+    client.post("/logout")
+    login(client)
+    download = client.get(f"/materials/{material_id}/download")
+    assert download.status_code == 200
+    assert download.mimetype == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    assert download.data.startswith(b"PK\x03\x04")
+
+    client.post("/logout")
+    login(client, "tutor@eliterevision.test")
+    edited = client.post(
+        f"/tutor/studio/materials/{material_id}/edit",
+        data={
+            "title": "Updated Grade 8 revision document",
+            "resource_type": "pdf_notes",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 8",
+            "subject": "Mathematics",
+            "description": "Updated description.",
+            "content_html": "Updated learning summary.",
+            "is_free": "on",
+        },
+        follow_redirects=True,
+    )
+    assert edited.status_code == 200
+    with client.application.app_context():
+        material = db.session.get(ResourceItem, material_id)
+        assert material.title == "Updated Grade 8 revision document"
+    removed = client.post(
+        f"/tutor/studio/materials/{material_id}/delete",
+        follow_redirects=True,
+    )
+    assert removed.status_code == 200
+    assert not os.path.exists(stored_file)
+    with client.application.app_context():
+        assert db.session.get(ResourceItem, material_id) is None
 
 
 def test_tutor_can_schedule_and_complete_group_tuition(client):

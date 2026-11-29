@@ -45,8 +45,10 @@ document.addEventListener("DOMContentLoaded", () => {
       study_notes: ["notes_html"],
       video_tutorial: ["video_url"],
       topical_test: ["question_text", "option_a", "option_b", "option_c", "option_d", "correct_option"],
-      past_paper: ["pdf_file"],
+      pdf_notes: [],
+      past_paper: [],
     };
+    const materialFile = document.querySelector('input[name="material_file"]');
     const updateStudioFields = () => {
       const activeType = studioType.value;
       typeFields.forEach((group) => {
@@ -56,6 +58,9 @@ document.addEventListener("DOMContentLoaded", () => {
           input.required = active && requiredByType[activeType]?.includes(input.name);
         });
       });
+      if (materialFile) {
+        materialFile.required = ["pdf_notes", "past_paper"].includes(activeType);
+      }
     };
     studioType.addEventListener("change", updateStudioFields);
     updateStudioFields();
