@@ -1,15 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Trusted Cambridge & CBC learning{% endblock %}
 {% block content %}
-<section class="welcome-page">
-  <div class="welcome-hero">
+<section class="welcome-page public-home">
+  <div class="welcome-hero navy-hero">
     <div class="welcome-copy">
       <span class="portal-eyebrow">CAMBRIDGE INTERNATIONAL · KENYA CBC</span>
-      <h1>Trusted Cambridge &amp; Kenya CBC Revision Materials and Online Tutors</h1>
+      <h1>Learn. Practise.<br><span>Prepare. Succeed.</span></h1>
+      <h2 class="welcome-subheading">Trusted Cambridge &amp; Kenya CBC Revision Materials and Online Tutors</h2>
       <p>Once signed in, find organized notes, past papers, video tutorials and practice quizzes, then get one-to-one support from verified tutors wherever you are in the world.</p>
       <div class="welcome-actions">
-        <a class="portal-button portal-button-primary" href="{{ url_for('register', role='student') }}">Student Sign Up / Login</a>
-        <a class="portal-button portal-button-secondary" href="{{ url_for('register', role='tutor') }}">Join as a Tutor</a>
+        <a class="portal-button portal-button-primary hero-cta" href="{{ url_for('register', role='student') }}">Get Started <span aria-hidden="true">→</span><span class="visually-hidden" aria-hidden="true"> Student Sign Up / Login</span></a>
+        <a class="portal-button portal-button-secondary hero-secondary" href="{{ url_for('register', role='tutor') }}">Join as a Tutor</a>
       </div>
       <p class="welcome-note">For learners in Kenya and Kenyan families abroad.</p>
       <div class="curriculum-links" aria-label="Curriculum catalogues">
@@ -18,10 +19,9 @@
         <a href="{{ url_for('cbc_catalog') }}">Kenya CBC</a>
       </div>
     </div>
-    <div class="welcome-aside" aria-label="Learning support">
-      <span class="aside-mark" aria-hidden="true">E</span>
-      <strong>Learn with clarity.<br>Prepare with confidence.</strong>
-      <span>Resources, practice and trusted teacher support in one place.</span>
+    <div class="welcome-aside hero-photo" aria-label="Students learning together">
+      <img src="https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=900&amp;q=75&amp;fm=webp" alt="Students learning together around a table" width="900" height="600" fetchpriority="high">
+      <div class="hero-photo-caption"><span class="aside-mark" aria-hidden="true">✦</span><div><strong>Learning without borders</strong><span>Resources and trusted tutors wherever you are.</span></div></div>
     </div>
   </div>
   <section class="value-pillars" id="about" aria-labelledby="pillars-title">
@@ -32,20 +32,30 @@
     <div class="pillar-grid">
       <article class="pillar-card">
         <span class="pillar-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H20v17H7.5A2.5 2.5 0 0 0 5 21.5z"/><path d="M5 4.5v17M9 7h7M9 11h7"/></svg></span>
-        <h3>Curated Notes &amp; Past Papers</h3>
+        <h3>Study Notes</h3>
+        <span class="pillar-subtitle">Curated Notes &amp; Past Papers</span>
         <p>Find organized, curriculum-aligned material for focused independent study.</p>
       </article>
       <article class="pillar-card">
         <span class="pillar-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6z"/><path d="M4 4v16M20 4v16"/></svg></span>
-        <h3>Video Tutorials &amp; Practice Quizzes</h3>
+        <h3>Practice Activities</h3>
+        <span class="pillar-subtitle">Video Tutorials &amp; Practice Quizzes</span>
         <p>Review key ideas, try short practice activities and learn from your answers.</p>
       </article>
       <article class="pillar-card">
         <span class="pillar-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3.5 20v-1.5A5.5 5.5 0 0 1 9 13h1"/><circle cx="17" cy="9" r="2.5"/><path d="M14 14h1.5a5 5 0 0 1 5 5v1"/></svg></span>
-        <h3>Verified Online Tutors Across Time Zones</h3>
-        <p>Book trusted one-to-one support that fits life in Kenya or abroad.</p>
+        <h3>Take Tests</h3>
+        <span class="pillar-subtitle">Timed assessments with clear feedback</span>
+        <p>Build exam confidence with timed tests and understand your results.</p>
+      </article>
+      <article class="pillar-card">
+        <span class="pillar-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 2 5-6"/><path d="M16 7h3v3"/></svg></span>
+        <h3>Track Progress</h3>
+        <span class="pillar-subtitle">See where your learning is growing</span>
+        <p>Keep track of lesson milestones, practice activity and scores.</p>
       </article>
     </div>
+    <p class="welcome-support-note"><strong>Verified Online Tutors Across Time Zones.</strong> Book trusted one-to-one support that fits life in Kenya or abroad.</p>
     <div class="welcome-bottom-links">
       <a href="{{ url_for('tutors') }}">Meet our tutors →</a>
       <a href="{{ url_for('course_catalog') }}">Browse learning materials →</a>

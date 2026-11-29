@@ -1,96 +1,201 @@
 {% extends "base.html" %}
 {% block title %}My Study Portal{% endblock %}
 {% block content %}
-<section class="study-portal">
-  <header class="portal-welcome">
-    <div>
-      <span class="portal-eyebrow">MY STUDY PORTAL · CAMBRIDGE INTERNATIONAL · KENYA CBC</span>
-      <h1>Hello, {{ learner.first_name }}</h1>
-      <p>Find a resource, choose a topic and keep moving forward.</p>
-    </div>
-    <div class="portal-shortcuts">
-      <a class="portal-button portal-button-secondary" href="{{ url_for('tutors') }}">Book a 1-on-1 Tutor</a>
-      <a class="portal-button portal-button-primary" href="#quiz-scores">My Quiz Scores</a>
-    </div>
-  </header>
+<section class="dashboard-shell">
+  <aside class="app-sidebar" aria-label="Learner navigation">
+    <a class="sidebar-brand" href="{{ url_for('dashboard') }}"><span class="sidebar-logo">E</span><span>ELITE REVISION</span></a>
+    <span class="sidebar-label">LEARNING</span>
+    <nav class="sidebar-nav">
+      <a class="is-active" href="{{ url_for('dashboard') }}"><span class="nav-icon">⌂</span>Dashboard</a>
+      <a href="#your-courses"><span class="nav-icon">▤</span>My Courses</a>
+      <a href="{{ url_for('examinations') }}"><span class="nav-icon">✓</span>Assessments</a>
+      <a href="#recent-results"><span class="nav-icon">◷</span>Results</a>
+      <a href="#profile-card"><span class="nav-icon">◉</span>My Profile</a>
+      <a href="#profile-card"><span class="nav-icon">⚙</span>Settings</a>
+      {% if current_user.role == 'tutor' %}<a href="{{ url_for('tutor_studio') }}"><span class="nav-icon">✎</span>Tutor Studio</a>{% endif %}
+    </nav>
+    <a class="sidebar-logout" href="{{ url_for('logout') }}"><span class="nav-icon">↪</span>Logout</a>
+  </aside>
 
-  <form class="material-filters" method="get" action="{{ url_for('dashboard') }}">
-    <label>Curriculum
-      <select name="curriculum">
-        <option value="">All</option>
-        {% for name in ('Cambridge International', 'Kenya CBC') %}
-          <option value="{{ name }}" {{ 'selected' if curriculum == name else '' }}>{{ name }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>Grade / Stage
-      <select name="level">
-        <option value="">All grades and stages</option>
-        {% for item in levels %}<option value="{{ item }}" {{ 'selected' if level == item else '' }}>{{ item }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Subject
-      <input type="search" name="subject" value="{{ subject }}" placeholder="Search a subject" maxlength="100">
-    </label>
-    <button class="portal-button portal-button-primary" type="submit">Find Materials</button>
-    {% if curriculum or level or subject %}<a class="filter-clear" href="{{ url_for('dashboard') }}">Clear filters</a>{% endif %}
-  </form>
+  <div class="dashboard-main">
+    <header class="dashboard-topbar">
+      <div class="dashboard-breadcrumb">Learner Portal <span>/</span> Dashboard</div>
+      <div class="dashboard-user-chip"><span class="user-avatar">{{ learner.first_name[:1]|upper }}</span><span>{{ learner.full_name }}</span></div>
+    </header>
 
-  <div class="materials-heading">
-    <div><span class="portal-eyebrow">LEARN AT YOUR PACE</span><h2>Study materials</h2></div>
-    <a class="portal-text-link" href="{{ url_for('resource_library') }}">Browse the full resource library →</a>
-  </div>
-  <div class="material-grid">
-    {% for item in materials %}
-      <article class="material-card">
-        <div class="material-card-heading">
-          {% if item.resource_type == 'pdf_notes' %}<span class="material-type type-pdf">PDF Notes</span>
-          {% elif item.resource_type == 'past_paper' %}<span class="material-type type-paper">Past Paper</span>
-          {% elif item.resource_type == 'video_tutorial' %}<span class="material-type type-video">Video Tutorial</span>
-          {% elif item.resource_type == 'topical_test' %}<span class="material-type type-quiz">Practice Quiz</span>
-          {% else %}<span class="material-type type-notes">Study Notes</span>{% endif %}
-          <span class="material-access">{{ 'Free sample' if item.is_free else 'Full material' }}</span>
-        </div>
-        <span class="material-subject">{{ item.subject }} · {{ item.level }}</span>
-        <h3>{{ item.title }}</h3>
-        <p class="material-description">{{ item.description or item.content_html|striptags|truncate(140) }}</p>
-        <div class="material-card-footer">
-          <span>By {{ item.author.full_name if item.author else 'Elite Revision' }}</span>
-          {% if item.resource_type in ('pdf_notes', 'past_paper') or item.pdf_data or item.file_path %}
-            {% if item.file_path %}
-              <a class="portal-button portal-button-primary portal-button-small" href="{{ url_for('download_material', resource_id=item.id) }}">{{ 'Download PDF' if item.pdf_filename and item.pdf_filename.lower().endswith('.pdf') else 'Download Material' }} →</a>
-            {% else %}
-              <a class="portal-button portal-button-primary portal-button-small" href="{{ url_for('download_resource', resource_id=item.id) }}">Download PDF →</a>
-            {% endif %}
-          {% else %}
-            <a class="portal-button portal-button-primary portal-button-small" href="{{ url_for('resource_detail', resource_id=item.id) }}">Open Material →</a>
-          {% endif %}
-        </div>
-      </article>
-    {% else %}
-      <div class="portal-empty">
-        <h3>No materials match those filters yet.</h3>
-        <p>Try another curriculum, grade or subject.</p>
-        <a class="portal-text-link" href="{{ url_for('dashboard') }}">Show all materials →</a>
+    <section class="dashboard-greeting">
+      <div>
+        <span class="portal-eyebrow">YOUR LEARNING OVERVIEW</span>
+        <h1>Good morning, {{ learner.first_name }} <span class="visually-hidden" aria-hidden="true">Hello, {{ learner.first_name }}</span></h1>
+        <p>Keep learning at your own pace. Your next step is ready.</p>
       </div>
-    {% endfor %}
-  </div>
+      <div class="greeting-decoration" aria-hidden="true"><span>✦</span><span>✧</span><span>✦</span></div>
+    </section>
 
-  <section class="quiz-scores" id="quiz-scores">
-    <div class="materials-heading">
-      <div><span class="portal-eyebrow">YOUR PRACTICE HISTORY</span><h2>My Quiz Scores</h2></div>
-      <a class="portal-text-link" href="{{ url_for('examinations') }}">Take a practice test →</a>
+    {% set score_stats = namespace(total=0, count=0) %}
+    {% for attempt in attempts %}
+      {% set score_stats.total = score_stats.total + attempt.score_percent %}
+      {% set score_stats.count = score_stats.count + 1 %}
+    {% endfor %}
+    <section class="dashboard-kpi-grid" aria-label="Learning statistics">
+      <article class="dashboard-kpi">
+        <span class="kpi-icon kpi-navy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22.5z"/><path d="M4 5.5v17M8 7h8M8 11h7"/></svg></span>
+        <div><strong>{{ learner.enrolled_courses|length }}</strong><span>Enrolled Courses</span></div>
+      </article>
+      <article class="dashboard-kpi">
+        <span class="kpi-icon kpi-gold"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/><circle cx="12" cy="12" r="9"/></svg></span>
+        <div><strong>—</strong><span>Completed Lessons</span></div>
+      </article>
+      <article class="dashboard-kpi">
+        <span class="kpi-icon kpi-blue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-4 3 2 5-6"/></svg></span>
+        <div><strong>{{ (score_stats.total / score_stats.count)|round|int if score_stats.count else 0 }}%</strong><span>Average Score</span></div>
+      </article>
+      <article class="dashboard-kpi">
+        <span class="kpi-icon kpi-cream"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5m-9 5h5m-5 4h5"/></svg></span>
+        <div><strong>—</strong><span>Certificates</span></div>
+      </article>
+    </section>
+
+    <div class="dashboard-content-grid">
+      <section class="dashboard-panel courses-panel" id="your-courses">
+        <div class="panel-title-row"><div><span class="portal-eyebrow">PICK UP WHERE YOU LEFT OFF</span><h2>Your Courses</h2></div><a class="portal-text-link" href="{{ url_for('course_catalog') }}">Browse courses →</a></div>
+        <div class="dashboard-course-list">
+          {% for course in learner.enrolled_courses %}
+            {% set course_attempts = namespace(count=0) %}
+            {% for attempt in attempts if attempt.course_id == course.id %}{% set course_attempts.count = course_attempts.count + 1 %}{% endfor %}
+            {% set course_total = course.lessons|length %}
+            {% set course_percent = [100, (course_attempts.count * 100 / course_total)|round|int if course_total else 0]|min %}
+            <article class="dashboard-course-card">
+              <span class="course-symbol {{ 'symbol-maths' if course.subject == 'Mathematics' else 'symbol-science' }}" aria-hidden="true">{{ 'π' if course.subject == 'Mathematics' else '✦' }}</span>
+              <div class="dashboard-course-copy">
+                <span class="course-meta">{{ course.curriculum }} · {{ course.level }}</span>
+                <h3>{{ course.title }}</h3>
+                <div class="course-progress-label"><span>{{ course_attempts.count }} of {{ course_total }} lessons practised</span><strong>{{ course_percent }}%</strong></div>
+                <div class="course-progress-track"><span style="width: {{ course_percent }}%"></span></div>
+              </div>
+              {% if course.lessons %}<a class="portal-button continue-button" href="{{ url_for('lesson', course_id=course.id, lesson_id=course.lessons[0].id) }}">Continue Learning <span aria-hidden="true">→</span></a>{% endif %}
+            </article>
+          {% else %}
+            <div class="course-empty">
+              <span class="empty-course-icon" aria-hidden="true">▤</span>
+              <div><strong>No courses enrolled yet</strong><p>Browse Cambridge and Kenya CBC courses, then start with a free preview.</p></div>
+              <a class="portal-button continue-button" href="{{ url_for('course_catalog') }}">Explore Courses <span aria-hidden="true">→</span></a>
+            </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      <aside class="dashboard-panel recent-results-panel" id="recent-results">
+        <div class="panel-title-row"><div><span class="portal-eyebrow">KEEP BUILDING CONFIDENCE</span><h2>Recent Results</h2></div><a class="result-more" href="#quiz-scores" aria-label="See all quiz scores">•••</a></div>
+        <div class="recent-result-list">
+          {% for attempt in attempts[:5] %}
+            <article class="recent-result-row">
+              <span class="result-subject-icon">{{ 'π' if attempt.course.subject == 'Mathematics' else '✦' }}</span>
+              <div class="result-copy"><strong>{{ attempt.lesson.title if attempt.lesson else attempt.course.title }}</strong><span>{{ attempt.course.subject }} · {{ attempt.completed_at.strftime('%b %d') }}</span></div>
+              <b class="{{ 'score-good' if attempt.score_percent >= 70 else 'score-focus' }}">{{ attempt.score_percent|round|int }}%</b>
+            </article>
+          {% else %}
+            <p class="portal-empty-copy">Your recent results will appear here after you take a practice test.</p>
+          {% endfor %}
+        </div>
+        <a class="all-results-link" href="#quiz-scores">View all results →</a>
+      </aside>
     </div>
-    <div class="score-list">
-      {% for attempt in attempts %}
-        <article class="score-row">
-          <div><strong>{{ attempt.lesson.title if attempt.lesson else attempt.course.title }}</strong><span>{{ attempt.course.subject }} · {{ attempt.completed_at.strftime('%b %d, %Y') }}</span></div>
-          <b>{{ attempt.score_percent|round|int }}%</b>
-        </article>
-      {% else %}
-        <p class="portal-empty-copy">Your quiz scores will appear here after you complete a practice quiz or exam.</p>
-      {% endfor %}
-    </div>
-  </section>
+
+    <section class="materials-library" id="materials">
+      <div class="panel-title-row materials-section-heading">
+        <div><span class="portal-eyebrow">CAMBRIDGE INTERNATIONAL · KENYA CBC</span><h2>Study materials</h2></div>
+        <div class="portal-shortcuts">
+          <a class="portal-button portal-button-secondary" href="{{ url_for('tutors') }}">Book a 1-on-1 Tutor</a>
+          <a class="portal-button portal-button-primary" href="#quiz-scores">My Quiz Scores</a>
+        </div>
+      </div>
+
+      <form class="material-filters" method="get" action="{{ url_for('dashboard') }}">
+        <label>Curriculum
+          <select name="curriculum">
+            <option value="">All</option>
+            {% for name in ('Cambridge International', 'Kenya CBC') %}
+              <option value="{{ name }}" {{ 'selected' if curriculum == name else '' }}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Grade / Stage
+          <select name="level">
+            <option value="">All grades and stages</option>
+            {% for item in levels %}<option value="{{ item }}" {{ 'selected' if level == item else '' }}>{{ item }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Subject
+          <input type="search" name="subject" value="{{ subject }}" placeholder="Search a subject" maxlength="100">
+        </label>
+        <button class="portal-button portal-button-primary" type="submit">Find Materials</button>
+        {% if curriculum or level or subject %}<a class="filter-clear" href="{{ url_for('dashboard') }}">Clear filters</a>{% endif %}
+      </form>
+
+      <div class="materials-heading">
+        <div><span class="portal-eyebrow">LEARN AT YOUR PACE</span><h2>Browse Learning Materials</h2></div>
+        <a class="portal-text-link" href="{{ url_for('resource_library') }}">Browse the full resource library →</a>
+      </div>
+      <div class="material-grid">
+        {% for item in materials %}
+          <article class="material-card">
+            <div class="material-card-heading">
+              {% if item.resource_type == 'pdf_notes' %}<span class="material-type type-pdf">PDF Notes</span>
+              {% elif item.resource_type == 'past_paper' %}<span class="material-type type-paper">Past Paper</span>
+              {% elif item.resource_type == 'video_tutorial' %}<span class="material-type type-video">Video Tutorial</span>
+              {% elif item.resource_type == 'topical_test' %}<span class="material-type type-quiz">Practice Quiz</span>
+              {% else %}<span class="material-type type-notes">Study Notes</span>{% endif %}
+              <span class="material-access">{{ 'Free sample' if item.is_free else 'Full material' }}</span>
+            </div>
+            <span class="material-subject">{{ item.subject }} · {{ item.level }}</span>
+            <h3>{{ item.title }}</h3>
+            <p class="material-description">{{ item.description or item.content_html|striptags|truncate(140) }}</p>
+            <div class="material-card-footer">
+              <span>By {{ item.author.full_name if item.author else 'Elite Revision' }}</span>
+              {% if item.resource_type in ('pdf_notes', 'past_paper') or item.pdf_data or item.file_path %}
+                {% if item.file_path %}
+                  <a class="portal-button portal-button-primary portal-button-small" href="{{ url_for('download_material', resource_id=item.id) }}">{{ 'Download PDF' if item.pdf_filename and item.pdf_filename.lower().endswith('.pdf') else 'Download Material' }} →</a>
+                {% else %}
+                  <a class="portal-button portal-button-primary portal-button-small" href="{{ url_for('download_resource', resource_id=item.id) }}">Download PDF →</a>
+                {% endif %}
+              {% else %}
+                <a class="portal-button portal-button-primary portal-button-small" href="{{ url_for('resource_detail', resource_id=item.id) }}">Open Material →</a>
+              {% endif %}
+            </div>
+          </article>
+        {% else %}
+          <div class="portal-empty">
+            <h3>No materials match those filters yet.</h3>
+            <p>Try another curriculum, grade or subject.</p>
+            <a class="portal-text-link" href="{{ url_for('dashboard') }}">Show all materials →</a>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="quiz-scores" id="quiz-scores">
+      <div class="materials-heading">
+        <div><span class="portal-eyebrow">YOUR PRACTICE HISTORY</span><h2>My Quiz Scores</h2></div>
+        <a class="portal-text-link" href="{{ url_for('examinations') }}">Take a practice test →</a>
+      </div>
+      <div class="score-list">
+        {% for attempt in attempts %}
+          <article class="score-row">
+            <div><strong>{{ attempt.lesson.title if attempt.lesson else attempt.course.title }}</strong><span>{{ attempt.course.subject }} · {{ attempt.completed_at.strftime('%b %d, %Y') }}</span></div>
+            <b>{{ attempt.score_percent|round|int }}%</b>
+          </article>
+        {% else %}
+          <p class="portal-empty-copy">Your quiz scores will appear here after you complete a practice quiz or exam.</p>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="dashboard-profile-card" id="profile-card">
+      <span class="profile-avatar">{{ learner.first_name[:1]|upper }}</span>
+      <div><span class="portal-eyebrow">MY PROFILE</span><strong>{{ learner.full_name }}</strong><small>{{ learner.email }} · {{ learner.timezone }}</small></div>
+      <a href="{{ url_for('logout') }}">Sign out →</a>
+    </section>
+  </div>
 </section>
 {% endblock %}

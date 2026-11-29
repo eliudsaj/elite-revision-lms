@@ -88,6 +88,18 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const childReportSelect = document.querySelector("#child-report-select");
+  if (childReportSelect) {
+    const childReports = [...document.querySelectorAll("[data-child-report]")];
+    const showChildReport = () => {
+      childReports.forEach((report) => {
+        report.hidden = report.id !== childReportSelect.value;
+      });
+    };
+    childReportSelect.addEventListener("change", showChildReport);
+    showChildReport();
+  }
+
   const bookingDialog = document.querySelector("#booking-dialog");
   if (bookingDialog) {
     const form = bookingDialog.querySelector(".booking-form");
