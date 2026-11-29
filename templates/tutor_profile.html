@@ -2,6 +2,11 @@
 {% block title %}Tutor profile{% endblock %}
 {% block content %}
 <section class="builder-page"><div class="builder-heading"><div><span class="eyebrow dark-eyebrow">TUTOR WORKSPACE</span><h1>Your teaching profile</h1><p>Keep your experience, rates, subjects and availability up to date.</p></div><a class="button button-outline" href="{{ url_for('tutor_materials') }}">My materials</a></div>
+{% if current_user.school %}
+  <section class="panel join-school-panel"><span class="eyebrow dark-eyebrow">SCHOOL TEACHER</span><h2>{{ current_user.school.name }}</h2><p>Your school workspace and assigned streams are linked to this tutor account.</p><a class="button button-outline button-small" href="{{ url_for('school_admin') }}">Open school workspace →</a></section>
+{% else %}
+  <section class="panel join-school-panel"><span class="eyebrow dark-eyebrow">JOIN A SCHOOL</span><h2>Teach in a school workspace</h2><p>Enter the join code shared by your principal to manage class assignments and learner reports.</p><form method="post" action="{{ url_for('join_school') }}" class="join-school-form"><label>School join code<input name="school_code" maxlength="32" required></label><button class="button button-green">Join school →</button></form></section>
+{% endif %}
 <form method="post" class="panel tutor-profile-form"><div class="profile-verification {{ 'is-published' if tutor.verified else '' }}">{{ 'Verified tutor' if tutor.verified else 'Awaiting admin verification' }}</div><div class="builder-fields">
   <label>Curriculum<select name="curriculum"><option {{ 'selected' if tutor.curriculum == 'Cambridge International' else '' }}>Cambridge International</option><option {{ 'selected' if tutor.curriculum == 'Kenya CBC' else '' }}>Kenya CBC</option><option {{ 'selected' if tutor.curriculum == 'Both' else '' }}>Both</option></select></label>
   <label>Subjects<input name="subjects" value="{{ tutor.subjects|join(', ') }}" required></label>

@@ -29,6 +29,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy import UniqueConstraint, and_, inspect as sqlalchemy_inspect, or_, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import selectinload
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -54,6 +55,10 @@ SCHOOL_TIERS = {
     "Starter School": {"price_usd": 0, "price_kes": 0, "student_limit": 250},
     "Campus Pro": {"price_usd": 99, "price_kes": 12500, "student_limit": 1500},
     "Enterprise": {"price_usd": 299, "price_kes": 38000, "student_limit": 10000},
+}
+SCHOOL_BILLING_PERIODS = {
+    "termly": {"label": "Termly (3 months)", "months": 3},
+    "annual": {"label": "Annual (12 months)", "months": 12},
 }
 RESOURCE_TYPES = {
     "study_notes": "Study notes",
@@ -328,6 +333,61 @@ def build_resource_pdf(resource):
     return buffer.getvalue()
 
 
+def build_school_report_pdf(learner, school, attempts, submissions, average_score, period_label):
+    buffer = BytesIO()
+    styles = getSampleStyleSheet()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        rightMargin=0.7 * inch,
+        leftMargin=0.7 * inch,
+        topMargin=0.65 * inch,
+        bottomMargin=0.65 * inch,
+        title=f"{learner.full_name} - Termly Progress Report",
+    )
+    school_name = school.name if school else "Elite Revision"
+    story = [
+        Paragraph("ELITE REVISION · TERM PROGRESS REPORT", styles["Title"]),
+        Spacer(1, 0.15 * inch),
+        Paragraph(escape(school_name), styles["Heading1"]),
+        Paragraph(escape(learner.full_name), styles["Heading2"]),
+        Paragraph(escape(period_label), styles["BodyText"]),
+        Paragraph(
+            escape(
+                f"Class: {learner.class_stream or 'Learner'} · "
+                f"Exam practice average: {average_score}% · "
+                f"Exam attempts: {len(attempts)} · Assignments: {len(submissions)}"
+            ),
+            styles["BodyText"],
+        ),
+        Spacer(1, 0.18 * inch),
+        Paragraph("Exam history", styles["Heading2"]),
+    ]
+    for attempt in attempts:
+        detail = (
+            f"{attempt.course.subject} · {attempt.course.title}"
+            + (f" · {attempt.lesson.title}" if attempt.lesson else "")
+            + f" · {attempt.score_percent:g}% · "
+            + attempt.completed_at.strftime("%Y-%m-%d")
+        )
+        story.append(Paragraph(escape(detail), styles["BodyText"]))
+    if not attempts:
+        story.append(Paragraph("No exam attempts recorded in this period.", styles["BodyText"]))
+    story.extend((Spacer(1, 0.15 * inch), Paragraph("School assignments", styles["Heading2"])))
+    for submission in submissions:
+        detail = (
+            f"{submission.assignment.title} · {submission.assignment.school_class.name}"
+            + f" · {submission.score_percent if submission.score_percent is not None else 'Not graded'}"
+            + ("% · " if submission.score_percent is not None else " · ")
+            + submission.submitted_at.strftime("%Y-%m-%d")
+        )
+        story.append(Paragraph(escape(detail), styles["BodyText"]))
+    if not submissions:
+        story.append(Paragraph("No school assessments submitted in this period.", styles["BodyText"]))
+    document.build(story)
+    return buffer.getvalue()
+
+
 def normalize_video_embed_url(value):
     parsed = urlparse((value or "").strip())
     host = (parsed.hostname or "").lower()
@@ -374,6 +434,7 @@ class School(db.Model):
     curriculum_focus = db.Column(db.String(80), nullable=False)
     country = db.Column(db.String(80), nullable=False, default="Kenya")
     subscription_tier = db.Column(db.String(40), nullable=False, default="Starter School")
+    subscription_period = db.Column(db.String(20), nullable=False, default="termly")
     student_limit = db.Column(db.Integer, nullable=False, default=250)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -705,6 +766,9 @@ class SchoolAssignment(db.Model):
     school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), nullable=False, index=True)
     class_id = db.Column(db.Integer, db.ForeignKey("school_classes.id"), nullable=False, index=True)
     course_id = db.Column(db.Integer, db.ForeignKey("courses.id"))
+    resource_id = db.Column(
+        db.Integer, db.ForeignKey("resource_items.id", ondelete="SET NULL"), index=True
+    )
     created_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     title = db.Column(db.String(180), nullable=False)
     instructions = db.Column(db.Text, nullable=False, default="")
@@ -714,6 +778,7 @@ class SchoolAssignment(db.Model):
     school = db.relationship("School")
     school_class = db.relationship("SchoolClass")
     course = db.relationship("Course")
+    resource = db.relationship("ResourceItem")
     created_by = db.relationship("User")
 
 
@@ -736,6 +801,7 @@ class SchoolPayment(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), nullable=False, index=True)
     subscription_tier = db.Column(db.String(40), nullable=False)
+    billing_period = db.Column(db.String(20), nullable=False, default="termly")
     amount_usd = db.Column(db.Numeric(8, 2), nullable=False)
     amount_kes = db.Column(db.Numeric(10, 2), nullable=False)
     method = db.Column(db.String(20), nullable=False)
@@ -1077,6 +1143,7 @@ def create_app(test_config=None):
             subjects=subjects,
             resource_types=RESOURCE_TYPES,
             taxonomy=CURRICULUM_TAXONOMY,
+            tutor_lessons=visible_tutor_lessons(),
         )
 
     @app.get("/resources/<int:resource_id>")
@@ -1208,6 +1275,18 @@ def create_app(test_config=None):
             download_name=filename,
         )
 
+    def visible_tutor_lessons():
+        course_scope = Course.school_id.is_(None)
+        if current_user.is_authenticated and current_user.school_id:
+            course_scope = or_(
+                Course.school_id.is_(None),
+                Course.school_id == current_user.school_id,
+            )
+        courses = Course.query.options(selectinload(Course.lessons)).filter(
+            Course.is_published.is_(True), course_scope
+        ).order_by(Course.curriculum, Course.level, Course.title).all()
+        return [lesson for course in courses for lesson in course.lessons]
+
     @app.route("/tutor/studio", methods=["GET", "POST"])
     @roles_required("tutor")
     def tutor_studio():
@@ -1336,9 +1415,27 @@ def create_app(test_config=None):
                 return redirect(url_for("tutor_studio"))
 
             title = request.form.get("title", "").strip()
-            curriculum = request.form.get("curriculum", "")
-            level = request.form.get("level", "").strip()
-            subject = request.form.get("subject", "").strip()
+            selected_lesson = None
+            lesson_value = request.form.get("lesson_id", "").strip()
+            if lesson_value:
+                tutor_lessons = visible_tutor_lessons()
+                selected_lesson = next(
+                    (
+                        lesson for lesson in tutor_lessons
+                        if lesson.id == (int(lesson_value) if lesson_value.isdigit() else -1)
+                    ),
+                    None,
+                )
+                if not selected_lesson:
+                    flash("Choose a lesson in the shared library or your own school.", "error")
+                    return redirect(url_for("tutor_studio"))
+                curriculum = selected_lesson.course.curriculum
+                level = selected_lesson.course.level
+                subject = selected_lesson.course.subject
+            else:
+                curriculum = request.form.get("curriculum", "")
+                level = request.form.get("level", "").strip()
+                subject = request.form.get("subject", "").strip()
             resource_type = request.form.get("resource_type", "")
             subjects = {
                 item for band in CURRICULUM_TAXONOMY.get(curriculum, {}).values()
@@ -1429,6 +1526,8 @@ def create_app(test_config=None):
                 pdf_filename=pdf_filename,
                 is_free=request.form.get("is_free") == "on",
                 is_published=True,
+                course_id=selected_lesson.course_id if selected_lesson else None,
+                lesson_id=selected_lesson.id if selected_lesson else None,
             )
             db.session.add(item)
             try:
@@ -1440,13 +1539,30 @@ def create_app(test_config=None):
             flash("Your learning material is now published in the free resource library.", "success")
             return redirect(url_for("tutor_studio"))
 
+        tutor_lessons = visible_tutor_lessons()
         materials = ResourceItem.query.filter_by(author_id=tutor.user_id).order_by(
             ResourceItem.created_at.desc()
         ).all()
+        bookings = TuitionBooking.query.filter_by(tutor_id=tutor.id).order_by(
+            TuitionBooking.scheduled_utc.desc()
+        ).limit(50).all()
+        group_sessions = TutorGroupSession.query.filter_by(tutor_id=tutor.id).order_by(
+            TutorGroupSession.scheduled_utc.desc()
+        ).limit(50).all()
+        payouts = TutorPayout.query.filter_by(tutor_id=tutor.id).order_by(
+            TutorPayout.requested_at.desc()
+        ).limit(50).all()
         return render_template(
             "tutor_studio.html",
             tutor=tutor,
             materials=materials,
+            tutor_lessons=tutor_lessons,
+            bookings=bookings,
+            group_sessions=group_sessions,
+            payouts=payouts,
+            earnings=_tutor_earnings(tutor),
+            content_royalty_usd=current_app.config["CONTENT_ROYALTY_USD"],
+            content_royalty_kes=current_app.config["CONTENT_ROYALTY_KES"],
             taxonomy=CURRICULUM_TAXONOMY,
             resource_types=RESOURCE_TYPES,
         )
@@ -1462,9 +1578,26 @@ def create_app(test_config=None):
         ).first_or_404()
         if request.method == "POST":
             title = request.form.get("title", "").strip()
-            curriculum = request.form.get("curriculum", "")
-            level = request.form.get("level", "").strip()
-            subject = request.form.get("subject", "").strip()
+            tutor_lessons = visible_tutor_lessons()
+            lesson_value = request.form.get("lesson_id", "").strip()
+            selected_lesson = next(
+                (
+                    lesson for lesson in tutor_lessons
+                    if lesson.id == (int(lesson_value) if lesson_value.isdigit() else -1)
+                ),
+                None,
+            ) if lesson_value else None
+            if lesson_value and not selected_lesson:
+                flash("Choose a lesson in the shared library or your own school.", "error")
+                return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+            if selected_lesson:
+                curriculum = selected_lesson.course.curriculum
+                level = selected_lesson.course.level
+                subject = selected_lesson.course.subject
+            else:
+                curriculum = request.form.get("curriculum", "")
+                level = request.form.get("level", "").strip()
+                subject = request.form.get("subject", "").strip()
             resource_type = request.form.get("resource_type", "")
             valid_subjects = {
                 item for band in CURRICULUM_TAXONOMY.get(curriculum, {}).values()
@@ -1527,6 +1660,8 @@ def create_app(test_config=None):
             resource.level = level
             resource.subject = subject
             resource.resource_type = resource_type
+            resource.course_id = selected_lesson.course_id if selected_lesson else None
+            resource.lesson_id = selected_lesson.id if selected_lesson else None
             resource.description = request.form.get("description", "").strip()[:500]
             resource.video_url = video_url
             resource.practice_json = practice_json
@@ -1557,6 +1692,7 @@ def create_app(test_config=None):
             resource=resource,
             taxonomy=CURRICULUM_TAXONOMY,
             resource_types=RESOURCE_TYPES,
+            tutor_lessons=visible_tutor_lessons(),
         )
 
     @app.post("/tutor/studio/materials/<int:resource_id>/delete")
@@ -1566,6 +1702,10 @@ def create_app(test_config=None):
             id=resource_id, author_id=current_user.id
         ).first_or_404()
         stored_path = resource.file_path
+        SchoolAssignment.query.filter_by(resource_id=resource.id).update(
+            {SchoolAssignment.resource_id: None},
+            synchronize_session=False,
+        )
         db.session.delete(resource)
         db.session.commit()
         remove_material_upload(stored_path)
@@ -1680,11 +1820,13 @@ def create_app(test_config=None):
                 curriculum_focus = request.form.get("curriculum_focus", "")
                 country = request.form.get("country", "Kenya").strip()
                 tier = request.form.get("subscription_tier", "Starter School")
+                billing_period = request.form.get("billing_period", "termly")
                 if (
                     not name or not full_name or not email
                     or len(password) < 8
                     or curriculum_focus not in {"Both", *CURRICULUM_TAXONOMY.keys()}
                     or tier not in SCHOOL_TIERS
+                    or billing_period not in SCHOOL_BILLING_PERIODS
                 ):
                     flash("Enter school and principal details, a valid curriculum and a password of at least 8 characters.", "error")
                     return redirect(url_for("schools"))
@@ -1707,6 +1849,7 @@ def create_app(test_config=None):
                     curriculum_focus=curriculum_focus,
                     country=country[:80] or "Kenya",
                     subscription_tier=tier,
+                    subscription_period=billing_period,
                     student_limit=limits["student_limit"],
                     is_active=tier == "Starter School",
                     created_by_id=principal.id,
@@ -1737,9 +1880,15 @@ def create_app(test_config=None):
                 return redirect(url_for("schools"))
             if action == "payment":
                 tier = request.form.get("subscription_tier", "")
+                billing_period = request.form.get(
+                    "billing_period", school.subscription_period
+                )
                 method = request.form.get("method", "")
                 transaction_code = request.form.get("transaction_code", "").strip().upper()
-                if tier not in SCHOOL_TIERS or tier == "Starter School":
+                if (
+                    tier not in SCHOOL_TIERS or tier == "Starter School"
+                    or billing_period not in SCHOOL_BILLING_PERIODS
+                ):
                     flash("Choose a paid school tier.", "error")
                     return redirect(url_for("schools"))
                 if method not in {"M-Pesa", "Card"}:
@@ -1750,11 +1899,13 @@ def create_app(test_config=None):
                     flash("Enter the M-Pesa transaction code shown on your receipt.", "error")
                     return redirect(url_for("schools"))
                 details = SCHOOL_TIERS[tier]
+                months = SCHOOL_BILLING_PERIODS[billing_period]["months"]
                 payment = SchoolPayment(
                     school_id=school.id,
                     subscription_tier=tier,
-                    amount_usd=details["price_usd"],
-                    amount_kes=details["price_kes"],
+                    billing_period=billing_period,
+                    amount_usd=Decimal(str(details["price_usd"])) * months,
+                    amount_kes=Decimal(str(details["price_kes"])) * months,
                     method=method,
                     transaction_code=transaction_code or None,
                     checkout_url=checkout_url,
@@ -1790,6 +1941,7 @@ def create_app(test_config=None):
             school_tiers=SCHOOL_TIERS,
             curriculum_options=CURRICULUM_TAXONOMY,
             intasend_configured=bool(current_app.config.get("INTASEND_PAYMENT_LINK")),
+            school_billing_periods=SCHOOL_BILLING_PERIODS,
         )
 
     @app.post("/schools/join")
@@ -1891,6 +2043,35 @@ def create_app(test_config=None):
                     ).first()
                     if not course:
                         abort(400)
+                resource_id = request.form.get("resource_id", "").strip()
+                resource = None
+                if resource_id:
+                    resource_query = ResourceItem.query.outerjoin(Course).filter(
+                        ResourceItem.id == (
+                            int(resource_id) if resource_id.isdigit() else -1
+                        ),
+                        ResourceItem.is_published.is_(True),
+                        or_(
+                            ResourceItem.course_id.is_(None),
+                            and_(
+                                Course.is_published.is_(True),
+                                or_(
+                                    Course.school_id.is_(None),
+                                    Course.school_id == school.id,
+                                ),
+                            ),
+                        ),
+                    )
+                    if not (
+                        school.is_active
+                        and school.subscription_tier in {"Campus Pro", "Enterprise"}
+                    ):
+                        resource_query = resource_query.filter(
+                            ResourceItem.is_free.is_(True)
+                        )
+                    resource = resource_query.first()
+                    if not resource:
+                        abort(400)
                 title = request.form.get("title", "").strip()
                 question_text = request.form.get("question_text", "").strip()
                 questions = []
@@ -1909,8 +2090,14 @@ def create_app(test_config=None):
                         "correct": correct,
                         "explanation": request.form.get("explanation", "").strip(),
                     })
-                if not title or (not course and not questions):
-                    flash("Add a title and either choose a library course or create a question.", "error")
+                if (
+                    not title
+                    or sum(bool(item) for item in (course, resource, questions)) != 1
+                ):
+                    flash(
+                        "Add a title and choose one course, library material or school-created test.",
+                        "error",
+                    )
                     return redirect(url_for("school_admin"))
                 due_raw = request.form.get("due_at", "").strip()
                 due_at = None
@@ -1924,6 +2111,7 @@ def create_app(test_config=None):
                     school_id=school.id,
                     class_id=school_class.id,
                     course_id=course.id if course else None,
+                    resource_id=resource.id if resource else None,
                     created_by_id=current_user.id,
                     title=title[:180],
                     instructions=request.form.get("instructions", "").strip(),
@@ -1950,6 +2138,25 @@ def create_app(test_config=None):
                 and_(Course.school_id.is_(None), Course.is_published.is_(True)),
             )
         ).order_by(Course.curriculum, Course.level, Course.title).all()
+        resources_query = ResourceItem.query.outerjoin(Course).filter(
+            ResourceItem.is_published.is_(True),
+            or_(
+                ResourceItem.course_id.is_(None),
+                and_(
+                    Course.is_published.is_(True),
+                    or_(Course.school_id.is_(None), Course.school_id == school.id),
+                ),
+            ),
+        )
+        if not (
+            school.is_active
+            and school.subscription_tier in {"Campus Pro", "Enterprise"}
+        ):
+            resources_query = resources_query.filter(ResourceItem.is_free.is_(True))
+        resources = resources_query.order_by(
+            ResourceItem.curriculum, ResourceItem.level, ResourceItem.subject,
+            ResourceItem.title,
+        ).all()
         teachers = [member for member in members if member.role == "tutor"]
         markbook = {
             assignment.id: AssignmentSubmission.query.filter_by(
@@ -1964,6 +2171,7 @@ def create_app(test_config=None):
             members=members,
             assignments=assignments,
             courses=courses,
+            resources=resources,
             teachers=teachers,
             markbook=markbook,
             is_principal=is_principal,
@@ -1979,6 +2187,16 @@ def create_app(test_config=None):
         ).first_or_404()
         if assignment.school_class.name != current_user.class_stream:
             abort(403)
+        if assignment.resource_id:
+            resource = db.session.get(ResourceItem, assignment.resource_id)
+            if (
+                not resource or not resource.is_published
+                or (
+                    resource.course
+                    and resource.course.school_id not in {None, current_user.school_id}
+                )
+            ):
+                abort(404)
         submission = AssignmentSubmission.query.filter_by(
             assignment_id=assignment.id, student_id=current_user.id
         ).first()
@@ -2038,16 +2256,58 @@ def create_app(test_config=None):
         )
         if not (parent_access or learner_access or school_access or current_user.role == "admin"):
             abort(403)
-        attempts = ExamAttempt.query.filter_by(student_id=learner.id).order_by(
-            ExamAttempt.completed_at.desc()
-        ).all()
-        submissions = AssignmentSubmission.query.join(SchoolAssignment).filter(
+        period_start = request.args.get("start", "").strip()
+        period_end = request.args.get("end", "").strip()
+        report_format = request.args.get("format", "html")
+        if report_format not in {"html", "pdf"}:
+            abort(400)
+        try:
+            start_at = datetime.fromisoformat(f"{period_start}T00:00:00") if period_start else None
+            end_before = (
+                datetime.fromisoformat(f"{period_end}T00:00:00") + timedelta(days=1)
+                if period_end else None
+            )
+        except ValueError:
+            abort(400)
+        if start_at and end_before and start_at >= end_before:
+            abort(400)
+        attempts_query = ExamAttempt.query.filter_by(student_id=learner.id)
+        submissions_query = AssignmentSubmission.query.join(SchoolAssignment).filter(
             AssignmentSubmission.student_id == learner.id,
             SchoolAssignment.school_id == learner.school_id,
-        ).order_by(AssignmentSubmission.submitted_at.desc()).all()
+        )
+        if start_at:
+            attempts_query = attempts_query.filter(ExamAttempt.completed_at >= start_at)
+            submissions_query = submissions_query.filter(
+                AssignmentSubmission.submitted_at >= start_at
+            )
+        if end_before:
+            attempts_query = attempts_query.filter(ExamAttempt.completed_at < end_before)
+            submissions_query = submissions_query.filter(
+                AssignmentSubmission.submitted_at < end_before
+            )
+        attempts = attempts_query.order_by(ExamAttempt.completed_at.desc()).all()
+        submissions = submissions_query.order_by(
+            AssignmentSubmission.submitted_at.desc()
+        ).all()
         average_score = round(
             sum(attempt.score_percent for attempt in attempts) / len(attempts), 1
         ) if attempts else 0
+        period_label = (
+            f"{period_start or 'Beginning'} to {period_end or 'Present'}"
+            if period_start or period_end else "All records"
+        )
+        if report_format == "pdf":
+            return send_file(
+                BytesIO(build_school_report_pdf(
+                    learner, school, attempts, submissions, average_score, period_label
+                )),
+                mimetype="application/pdf",
+                as_attachment=True,
+                download_name=secure_filename(
+                    f"{learner.full_name}-term-progress-report.pdf"
+                ),
+            )
         return render_template(
             "school_report.html",
             learner=learner,
@@ -2055,6 +2315,9 @@ def create_app(test_config=None):
             attempts=attempts,
             submissions=submissions,
             average_score=average_score,
+            period_start=period_start,
+            period_end=period_end,
+            period_label=period_label,
         )
 
     @app.post("/admin/school-payments/<int:payment_id>/approve")
@@ -2070,6 +2333,7 @@ def create_app(test_config=None):
             abort(404)
         tier = SCHOOL_TIERS[payment.subscription_tier]
         school.subscription_tier = payment.subscription_tier
+        school.subscription_period = payment.billing_period
         school.student_limit = tier["student_limit"]
         school.is_active = True
         payment.status = "approved"
@@ -3036,7 +3300,9 @@ def create_app(test_config=None):
         for resource_type in RESOURCE_TYPES:
             materials.extend(
                 materials_query.filter_by(resource_type=resource_type).order_by(
-                    ResourceItem.created_at.desc(), ResourceItem.title
+                    ResourceItem.is_free.desc(),
+                    ResourceItem.created_at.desc(),
+                    ResourceItem.title,
                 ).limit(12).all()
             )
         materials.sort(
@@ -3085,10 +3351,40 @@ def create_app(test_config=None):
             abort(403)
         return course
 
-    def render_lesson_page(course, lesson_obj, preview=False):
+    def render_lesson_page(course, lesson_obj, preview=False, result=None):
         questions = QuizQuestion.query.filter_by(
             course_id=course.id, lesson_id=lesson_obj.id
         ).all()
+        quick_questions = QuizQuestion.query.filter_by(
+            course_id=course.id
+        ).order_by(QuizQuestion.id).limit(5).all()
+        candidates = ResourceItem.query.filter(
+            ResourceItem.is_published.is_(True),
+            ResourceItem.is_free.is_(True),
+            ResourceItem.curriculum == course.curriculum,
+            ResourceItem.subject == course.subject,
+            or_(
+                and_(
+                    ResourceItem.course_id == course.id,
+                    or_(
+                        ResourceItem.lesson_id == lesson_obj.id,
+                        ResourceItem.lesson_id.is_(None),
+                    ),
+                ),
+                and_(
+                    ResourceItem.course_id.is_(None),
+                    ResourceItem.lesson_id.is_(None),
+                    ResourceItem.level == course.level,
+                ),
+            ),
+        ).order_by(ResourceItem.created_at.desc(), ResourceItem.id.desc()).all()
+        sample_resources = {}
+        for resource in candidates:
+            sample_resources.setdefault(resource.resource_type, resource)
+        lesson_materials = ResourceItem.query.filter_by(
+            lesson_id=lesson_obj.id,
+            is_published=True,
+        ).order_by(ResourceItem.created_at.desc(), ResourceItem.id.desc()).all()
         completed = False
         if not preview and current_user.is_authenticated and current_user.role == "student":
             completed = LessonProgress.query.filter_by(
@@ -3096,7 +3392,10 @@ def create_app(test_config=None):
             ).first() is not None
         return render_template(
             "lesson.html", course=course, lesson=lesson_obj, questions=questions,
-            result=None, completed=completed, preview=preview,
+            quick_questions=quick_questions, sample_resources=sample_resources,
+            lesson_materials=lesson_materials,
+            resource_types=RESOURCE_TYPES,
+            result=result, completed=completed, preview=preview,
             resource_url=(
                 url_for("preview_resource", course_id=course.id, lesson_id=lesson_obj.id)
                 if preview else lesson_obj.pdf_url
@@ -3155,13 +3454,7 @@ def create_app(test_config=None):
                     total_questions=len(questions),
                 ))
                 db.session.commit()
-        return render_template(
-            "lesson.html", course=course, lesson=lesson_obj, questions=questions,
-            result=result, completed=LessonProgress.query.filter_by(
-                student_id=current_user.id, lesson_id=lesson_obj.id
-            ).first() is not None,
-            preview=False, resource_url=lesson_obj.pdf_url,
-        )
+        return render_lesson_page(course, lesson_obj, result=result)
 
     @app.post("/lesson/<int:lesson_id>/complete")
     @login_required
@@ -3292,6 +3585,12 @@ def create_app(test_config=None):
                 "group_rate_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
                 "group_rate_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
             },
+            "schools": {
+                "subscription_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
+            },
+            "school_payments": {
+                "billing_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
+            },
             "subscriptions": {
                 "plan_key": "VARCHAR(40) NOT NULL DEFAULT 'basic'",
                 "amount_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
@@ -3301,7 +3600,10 @@ def create_app(test_config=None):
                 "practice_json": "JSON",
                 "file_path": "VARCHAR(500)",
             },
-            "school_assignments": {"questions_json": "JSON NOT NULL DEFAULT '[]'"},
+            "school_assignments": {
+                "questions_json": "JSON NOT NULL DEFAULT '[]'",
+                "resource_id": "INTEGER REFERENCES resource_items(id) ON DELETE SET NULL",
+            },
         }
         with db.engine.begin() as connection:
             for table, columns in additions.items():
@@ -3314,6 +3616,10 @@ def create_app(test_config=None):
             connection.exec_driver_sql(
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_student_link_code "
                 "ON users (student_link_code)"
+            )
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_school_assignments_resource_id "
+                "ON school_assignments (resource_id)"
             )
 
     @app.cli.command("init-db")

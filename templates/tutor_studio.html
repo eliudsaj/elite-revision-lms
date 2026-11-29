@@ -1,6 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Tutor Material Studio{% endblock %}
 {% block content %}
+<section class="dashboard-shell tutor-workspace-shell">
+  <aside class="app-sidebar" aria-label="Tutor navigation">
+    <a class="sidebar-brand" href="{{ url_for('tutor_studio') }}"><span class="sidebar-logo">E</span><span>ELITE REVISION</span></a>
+    <span class="sidebar-label">TUTOR WORKSPACE</span>
+    <nav class="sidebar-nav">
+      <a class="is-active" href="{{ url_for('tutor_studio') }}"><span class="nav-icon">✎</span>Content Studio</a>
+      <a href="#earnings-ledger"><span class="nav-icon">¤</span>Earnings Ledger</a>
+      <a href="#tutor-sessions"><span class="nav-icon">◷</span>Tuition Sessions</a>
+      <a href="{{ url_for('tutor_profile') }}"><span class="nav-icon">◉</span>Tutor Profile</a>
+      {% if current_user.school_id %}<a href="{{ url_for('school_admin') }}"><span class="nav-icon">▤</span>School Workspace</a>{% endif %}
+    </nav>
+    <a class="sidebar-logout" href="{{ url_for('logout') }}"><span class="nav-icon">↪</span>Logout</a>
+  </aside>
+  <div class="dashboard-main">
+    <header class="dashboard-topbar"><div class="dashboard-breadcrumb">Tutor Workspace <span>/</span> Content Studio</div><div class="dashboard-user-chip"><span class="user-avatar">{{ current_user.first_name[:1]|upper }}</span><span>{{ current_user.full_name }}</span></div></header>
 <section class="tutor-material-studio">
   <header class="studio-welcome">
     <div><span class="portal-eyebrow">VERIFIED EDUCATOR WORKSPACE</span><h1>Tutor Material Studio</h1><p>Publish helpful, curriculum-aligned learning materials for students.</p></div>
@@ -10,6 +25,40 @@
   <section class="studio-profile-note">
     <strong>Keep your teaching profile up to date.</strong>
     <span>Manage your subjects, time zone, availability and tuition rates from your tutor profile.</span>
+  </section>
+
+  <section class="studio-ledger-card" id="earnings-ledger">
+    <div class="materials-heading"><div><span class="portal-eyebrow">CONTENT &amp; TUITION EARNINGS LEDGER</span><h2>Your educator earnings</h2></div><span>Royalties: ${{ content_royalty_usd }} USD / KES {{ content_royalty_kes }} per learner completion</span></div>
+    <div class="studio-metrics">
+      <article class="panel"><span>Content views</span><strong>{{ earnings.views }}</strong></article>
+      <article class="panel"><span>Material completions</span><strong>{{ earnings.completions }}</strong></article>
+      <article class="panel"><span>Completed tuition sessions</span><strong>{{ earnings.sessions }}</strong></article>
+      <article class="panel"><span>Content + tuition earned</span><strong>{{ earnings.earned_usd|money('USD') }}</strong><small>{{ earnings.earned_kes|money('KES') }}</small></article>
+    </div>
+    <div class="studio-payout-grid">
+      <div class="studio-payout-balance"><span>AVAILABLE TO REQUEST</span><strong>{{ earnings.available_usd|money('USD') }}</strong><strong>{{ earnings.available_kes|money('KES') }}</strong><small>Payout destination can be M-Pesa, bank transfer or PayPal.</small></div>
+      <form method="post" class="studio-payout-form">
+        <input type="hidden" name="action" value="payout">
+        <label>Payment method<select name="method" required><option>M-Pesa</option><option>Bank</option><option>PayPal</option></select></label>
+        <label>Destination<input name="destination" maxlength="160" required placeholder="Phone, bank account or PayPal email" value="{{ tutor.payout_account or '' }}"></label>
+        <div class="studio-payout-amounts"><label>Request (USD)<input name="amount_usd" type="number" step="0.01" min="0"></label><label>Request (KES)<input name="amount_kes" type="number" step="0.01" min="0"></label></div>
+        <button class="portal-button portal-button-primary" type="submit">Request payout</button>
+      </form>
+    </div>
+    <div class="studio-payout-history"><h3>Payout requests</h3>{% for payout in payouts %}<p><strong>{{ payout.method }} · {{ payout.destination }}</strong><span>{{ payout.amount_usd|money('USD') }} / {{ payout.amount_kes|money('KES') }} · {{ payout.status|title }}</span></p>{% else %}<p>No payout requests yet.</p>{% endfor %}</div>
+  </section>
+
+  <section class="studio-sessions-card" id="tutor-sessions">
+    <div class="materials-heading"><div><span class="portal-eyebrow">LIVE TEACHING</span><h2>Tuition bookings &amp; group sessions</h2></div></div>
+    <div class="studio-session-list">
+      {% for booking in bookings %}
+        <article class="studio-session-row"><div><strong>{{ booking.subject }} · {{ booking.student.full_name }}</strong><span>{{ booking.scheduled_utc|localtime(tutor.timezone) }} · {{ booking.duration_minutes }} min · {{ booking.status|title }}</span></div>{% if booking.meeting_link %}<a class="portal-text-link" href="{{ booking.meeting_link }}" target="_blank" rel="noopener">Open classroom →</a>{% endif %}{% if booking.status == 'confirmed' %}<form method="post" action="{{ url_for('complete_tuition_session', booking_id=booking.id) }}"><button class="material-delete-button" type="submit">Mark complete</button></form>{% endif %}</article>
+      {% endfor %}
+      {% for group in group_sessions %}
+        <article class="studio-session-row"><div><strong>{{ group.subject }} · Group tuition ({{ group.bookings|length }}/{{ group.capacity }})</strong><span>{{ group.scheduled_utc|localtime(tutor.timezone) }} · {{ group.duration_minutes }} min · {{ group.status|title }}</span></div><a class="portal-text-link" href="{{ group.meeting_link }}" target="_blank" rel="noopener">Open classroom →</a>{% if group.status == 'open' %}<form method="post" action="{{ url_for('complete_group_session', group_session_id=group.id) }}"><button class="material-delete-button" type="submit">Mark complete</button></form>{% endif %}</article>
+      {% endfor %}
+      {% if not bookings and not group_sessions %}<p class="portal-empty-copy">Your 1-on-1 bookings and group sessions will appear here.</p>{% endif %}
+    </div>
   </section>
 
   <section class="studio-form-card">
@@ -29,6 +78,13 @@
         <label>Grade / Stage<input name="level" maxlength="100" required placeholder="e.g. Grade 8 or Stage 6"></label>
         <label>Subject
           <select name="subject" required>{% for curriculum, bands in taxonomy.items() %}{% for band, subjects in bands.items() %}{% for subject in subjects %}<option value="{{ subject }}">{{ subject }}</option>{% endfor %}{% endfor %}{% endfor %}</select>
+        </label>
+        <label class="upload-wide">Attach to a lesson (optional)
+          <select name="lesson_id" id="studio-linked-lesson">
+            <option value="">Publish to the free resource library only</option>
+            {% for lesson_item in tutor_lessons %}<option value="{{ lesson_item.id }}" data-curriculum="{{ lesson_item.course.curriculum }}" data-level="{{ lesson_item.course.level }}" data-subject="{{ lesson_item.course.subject }}">{{ lesson_item.course.curriculum }} · {{ lesson_item.course.level }} · {{ lesson_item.course.subject }} · {{ lesson_item.title }}</option>{% endfor %}
+          </select>
+          <small>When selected, the course curriculum, level and subject are inherited and your material appears in that lesson’s tabs.</small>
         </label>
         <label class="upload-wide">Short description<textarea name="description" rows="2" maxlength="500" placeholder="What will learners practise or understand?"></textarea></label>
         <label class="upload-wide">Attach a file (PDF, DOC or DOCX)<input name="material_file" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
@@ -82,5 +138,7 @@
       {% endfor %}
     </div>
   </section>
+</section>
+  </div>
 </section>
 {% endblock %}

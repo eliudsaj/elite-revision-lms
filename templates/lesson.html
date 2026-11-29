@@ -46,23 +46,74 @@
         <span class="eyebrow dark-eyebrow">THE KEY IDEAS</span>
         <h2>Let’s make it make sense.</h2>
         <div class="rich-content">{{ lesson.notes_html|safe }}</div>
+        {% if sample_resources.get('study_notes') %}
+          <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=sample_resources['study_notes'].id) }}">
+            <span class="material-type type-notes">FREE SAMPLE NOTES</span>
+            <strong>{{ sample_resources['study_notes'].title }}</strong>
+            <span>Open the free notes and worked example →</span>
+          </a>
+        {% endif %}
+        {% for material in lesson_materials if material.resource_type in ('study_notes', 'pdf_notes') %}
+          <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=material.id) }}">
+            <span class="material-type type-notes">{{ resource_types[material.resource_type] }}</span>
+            <strong>{{ material.title }}</strong>
+            <span>{{ material.description or 'Open tutor-published lesson notes →' }}</span>
+          </a>
+        {% endfor %}
         <a class="tab tab-start-practice" href="#panel-practice" data-tab="practice">Start Practice <span aria-hidden="true">→</span></a>
       </section>
       <section class="tab-panel" id="panel-examples">
         <span class="eyebrow dark-eyebrow">LEARN BY EXAMPLE</span>
         <h2>See it in action.</h2>
         <div class="rich-content">{{ lesson.examples_html|safe }}</div>
+        {% if sample_resources.get('past_paper') %}
+          <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=sample_resources['past_paper'].id) }}">
+            <span class="material-type type-paper">FREE PAST-PAPER PREVIEW</span>
+            <strong>Worked Past Paper Preview</strong>
+            <span>{{ sample_resources['past_paper'].title }} →</span>
+          </a>
+        {% endif %}
       </section>
       <section class="tab-panel" id="panel-practice">
         <span class="eyebrow dark-eyebrow">INSTANT PRACTICE</span>
-        <h2>Check Your Understanding (Instant Practice)</h2>
-        {% if questions %}
-          <p class="practice-question">{{ questions[0].question_text }}</p>
-          <div class="practice-options">{% for key in ['a','b','c','d'] %}<button class="practice-option" type="button" data-answer="{{ key|upper }}" data-correct="{{ questions[0].correct_option }}" data-correct-answer="{{ questions[0]['option_' ~ questions[0].correct_option|lower] }}" data-explanation="{{ questions[0].explanation }}" aria-pressed="false">{{ key|upper }}. {{ questions[0]['option_' ~ key] }}</button>{% endfor %}</div>
-          <p class="practice-feedback" role="status" aria-live="polite"></p>
+        <p class="practice-question">Check Your Understanding (Instant Practice)</p>
+        <h2>5-Question Quick Drill</h2>
+        {% if quick_questions %}
+          <p class="practice-question">Try these free questions from {{ course.title }}. Choose an option to see the answer and explanation straight away.</p>
+          {% for question in quick_questions %}
+            <article class="quick-drill-item">
+              <strong>{{ loop.index }}. {{ question.question_text }}</strong>
+              <div class="practice-options">
+                {% for key in ['a','b','c','d'] %}
+                  <button class="practice-option" type="button" data-answer="{{ key|upper }}" data-correct="{{ question.correct_option }}" data-correct-answer="{{ question['option_' ~ question.correct_option|lower] }}" data-explanation="{{ question.explanation }}" aria-pressed="false">{{ key|upper }}. {{ question['option_' ~ key] }}</button>
+                {% endfor %}
+              </div>
+              <p class="practice-feedback" role="status" aria-live="polite"></p>
+            </article>
+          {% endfor %}
         {% else %}
           <p>Practice activities are being prepared for this lesson.</p>
         {% endif %}
+        {% for material in lesson_materials if material.resource_type == 'topical_test' %}
+          {% if material.practice_json and material.is_free %}
+            <article class="quick-drill-item tutor-lesson-quiz">
+              <span class="material-type type-quiz">TUTOR-PUBLISHED QUICK QUIZ</span>
+              <strong>{{ material.practice_json.question }}</strong>
+              <div class="practice-options">
+                {% for letter in 'ABCD' %}
+                  <button class="practice-option" type="button" data-answer="{{ letter }}" data-correct="{{ material.practice_json.correct }}" data-correct-answer="{{ material.practice_json.options[loop.index0] }}" data-explanation="{{ material.practice_json.explanation }}" aria-pressed="false">{{ letter }}. {{ material.practice_json.options[loop.index0] }}</button>
+                {% endfor %}
+              </div>
+              <p class="practice-feedback" role="status" aria-live="polite"></p>
+            </article>
+          {% else %}
+            <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=material.id) }}">
+              <span class="material-type type-quiz">TUTOR-PUBLISHED QUIZ</span>
+              <strong>{{ material.title }}</strong>
+              <span>Preview or open this quiz →</span>
+            </a>
+          {% endif %}
+        {% endfor %}
       </section>
       <section class="tab-panel" id="panel-quiz">
         <span class="eyebrow dark-eyebrow">QUICK CHECK</span>
@@ -73,7 +124,7 @@
         {% endif %}
         {% if questions %}
           {% if preview %}
-            <p>Create a free learner account to save your progress and check your answers.</p>
+            <p>Try the sample questions first. Create a free learner account to save your progress and unlock the full course quiz bank.</p>
             <a class="button button-gold" href="{{ url_for('register') }}">Join Elite Revision <span>→</span></a>
           {% else %}
             <form method="post" class="quiz-form">
@@ -86,12 +137,39 @@
             </form>
           {% endif %}
         {% else %}<p>No practice questions are available yet.</p>{% endif %}
+        {% for material in lesson_materials if material.resource_type == 'topical_test' %}
+          <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=material.id) }}">
+            <span class="material-type type-quiz">TUTOR-PUBLISHED QUIZ</span>
+            <strong>{{ material.title }}</strong>
+            <span>Open this topical quiz and review its explanation →</span>
+          </a>
+        {% endfor %}
       </section>
       <section class="tab-panel" id="panel-resources">
         <span class="eyebrow dark-eyebrow">KEEP LEARNING</span>
-        <h2>Your learning resources.</h2>
+        <h2>Free lesson resources.</h2>
+        {% if sample_resources %}
+          <div class="lesson-sample-list">
+            {% for resource in sample_resources.values() %}
+              <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=resource.id) }}">
+                <span class="material-type {{ 'type-notes' if resource.resource_type in ('study_notes', 'pdf_notes') else 'type-paper' if resource.resource_type == 'past_paper' else 'type-video' if resource.resource_type == 'video_tutorial' else 'type-quiz' }}">{{ resource_types[resource.resource_type] }}</span>
+                <strong>{{ resource.title }}</strong>
+                <span>{{ resource.description }} →</span>
+              </a>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% set sample_resource_ids = sample_resources.values()|map(attribute='id')|list %}
+        {% for resource in lesson_materials if resource.id not in sample_resource_ids %}
+          <a class="lesson-sample-link" href="{{ url_for('resource_detail', resource_id=resource.id) }}">
+            <span class="material-type {{ 'type-notes' if resource.resource_type in ('study_notes', 'pdf_notes') else 'type-paper' if resource.resource_type == 'past_paper' else 'type-video' if resource.resource_type == 'video_tutorial' else 'type-quiz' }}">{{ resource_types[resource.resource_type] }}</span>
+            <strong>{{ resource.title }}</strong>
+            <span>{{ resource.description or 'Open tutor-published lesson material →' }}</span>
+          </a>
+        {% endfor %}
         {% if resource_url %}<a class="resource-link" href="{{ resource_url }}" target="_blank" rel="noopener">Download tuition materials <span>↓</span></a>{% else %}<div class="resource-placeholder"><span>▤</span><div><strong>Tuition materials</strong><p>There are no downloadable resources for this lesson yet.</p></div></div>{% endif %}
-        <a class="resource-link" href="{{ url_for('resource_library', curriculum=course.curriculum, subject=course.subject) }}">Explore {{ course.subject }} resources and tutor materials <span>→</span></a>
+        {% if sample_resources.get('video_tutorial') %}<a class="resource-link" href="{{ url_for('resource_detail', resource_id=sample_resources['video_tutorial'].id) }}">Open the free Video Tutorial <span>→</span></a>{% endif %}
+        <a class="resource-link" href="{{ url_for('resource_library', curriculum=course.curriculum, subject=course.subject) }}">Explore more {{ course.subject }} resources and tutor materials <span>→</span></a>
       </section>
     </div>
   </div>

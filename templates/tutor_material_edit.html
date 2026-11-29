@@ -14,6 +14,13 @@
         <label>Curriculum<select name="curriculum" required>{% for curriculum in taxonomy %}<option value="{{ curriculum }}" {{ 'selected' if resource.curriculum == curriculum else '' }}>{{ curriculum }}</option>{% endfor %}</select></label>
         <label>Grade / Stage<input name="level" value="{{ resource.level }}" maxlength="100" required></label>
         <label>Subject<select name="subject" required>{% for curriculum, bands in taxonomy.items() %}{% for band, subjects in bands.items() %}{% for subject in subjects %}<option value="{{ subject }}" {{ 'selected' if resource.subject == subject else '' }}>{{ subject }}</option>{% endfor %}{% endfor %}{% endfor %}</select></label>
+        <label class="upload-wide">Attach to a lesson (optional)
+          <select name="lesson_id" id="studio-linked-lesson">
+            <option value="">Publish to the free resource library only</option>
+            {% for lesson_item in tutor_lessons %}<option value="{{ lesson_item.id }}" data-curriculum="{{ lesson_item.course.curriculum }}" data-level="{{ lesson_item.course.level }}" data-subject="{{ lesson_item.course.subject }}" {{ 'selected' if resource.lesson_id == lesson_item.id else '' }}>{{ lesson_item.course.curriculum }} · {{ lesson_item.course.level }} · {{ lesson_item.course.subject }} · {{ lesson_item.title }}</option>{% endfor %}
+          </select>
+          <small>When selected, the course curriculum, level and subject are inherited and your material appears in that lesson’s tabs.</small>
+        </label>
         <label class="upload-wide">Short description<textarea name="description" rows="2" maxlength="500">{{ resource.description }}</textarea></label>
         <label class="upload-wide">Replace attached file (optional)<input name="material_file" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
         {% if resource.pdf_filename %}<small class="upload-wide">Current file: {{ resource.pdf_filename }}</small>{% endif %}

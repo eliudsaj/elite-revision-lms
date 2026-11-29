@@ -104,7 +104,7 @@
 
     <section class="materials-library" id="materials">
       <div class="panel-title-row materials-section-heading">
-        <div><span class="portal-eyebrow">CAMBRIDGE INTERNATIONAL · KENYA CBC</span><h2>Study materials</h2></div>
+        <div><span class="portal-eyebrow">CAMBRIDGE INTERNATIONAL · KENYA CBC</span><h2>Study materials</h2><p class="dashboard-sample-intro">Start with free sample notes, a worked past-paper preview, a quick drill or a video tutorial.</p></div>
         <div class="portal-shortcuts">
           <a class="portal-button portal-button-secondary" href="{{ url_for('tutors') }}">Book a 1-on-1 Tutor</a>
           <a class="portal-button portal-button-primary" href="#quiz-scores">My Quiz Scores</a>
@@ -189,6 +189,20 @@
           <p class="portal-empty-copy">Your quiz scores will appear here after you complete a practice quiz or exam.</p>
         {% endfor %}
       </div>
+    </section>
+
+    <section class="dashboard-panel join-school-panel">
+      <div class="panel-title-row"><div><span class="portal-eyebrow">SCHOOL LEARNING</span><h2>{{ 'Your school workspace' if learner.school else 'Join your school' }}</h2></div></div>
+      {% if learner.school %}
+        <p>You are linked to {{ learner.school.name }}{% if learner.class_stream %} · {{ learner.class_stream }}{% endif %}.</p>
+      {% else %}
+        <p>Have a school join code? Link your account to your class and assigned learning materials.</p>
+        <form method="post" action="{{ url_for('join_school') }}" class="join-school-form">
+          <label>School join code<input name="school_code" maxlength="32" required></label>
+          <label>Class / stream (optional)<input name="class_name" maxlength="100" placeholder="Grade 8 East"></label>
+          <button class="portal-button portal-button-primary" type="submit">Join school workspace</button>
+        </form>
+      {% endif %}
     </section>
 
     <section class="dashboard-profile-card" id="profile-card">

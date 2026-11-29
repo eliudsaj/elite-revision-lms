@@ -66,6 +66,23 @@ document.addEventListener("DOMContentLoaded", () => {
     updateStudioFields();
   }
 
+  const linkedLesson = document.querySelector("#studio-linked-lesson");
+  if (linkedLesson) {
+    const form = linkedLesson.closest("form");
+    const curriculumField = form.querySelector('select[name="curriculum"]');
+    const levelField = form.querySelector('input[name="level"]');
+    const subjectField = form.querySelector('select[name="subject"]');
+    const updateLinkedLessonTags = () => {
+      const option = linkedLesson.selectedOptions[0];
+      if (!option?.value) return;
+      curriculumField.value = option.dataset.curriculum;
+      levelField.value = option.dataset.level;
+      subjectField.value = option.dataset.subject;
+    };
+    linkedLesson.addEventListener("change", updateLinkedLessonTags);
+    updateLinkedLessonTags();
+  }
+
   const schoolPaymentMethod = document.querySelector("#school-payment-method");
   if (schoolPaymentMethod) {
     const mpesaField = document.querySelector(".school-mpesa-code");

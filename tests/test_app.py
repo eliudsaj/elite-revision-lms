@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app import (
     AssignmentSubmission,
+    CURRICULUM_TAXONOMY,
     Course,
     ExamAttempt,
     GroupTuitionBooking,
@@ -29,6 +30,7 @@ from app import (
     db,
     seed_demo_data,
     seed_curriculum_data,
+    seed_resource_library_data,
 )
 
 
@@ -169,6 +171,45 @@ def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
             db.drop_all()
 
 
+def test_seeded_resource_starters_cover_every_curriculum_band_idempotently(client):
+    with client.application.app_context():
+        expected_pairs = [
+            (curriculum, level, subject)
+            for curriculum, bands in CURRICULUM_TAXONOMY.items()
+            for level, subjects in bands.items()
+            for subject in subjects
+        ]
+        assert len(expected_pairs) == 70
+        for curriculum, level, subject in expected_pairs:
+            resources = ResourceItem.query.filter_by(
+                curriculum=curriculum,
+                level=level,
+                subject=subject,
+                is_published=True,
+            ).all()
+            samples = [resource for resource in resources if resource.is_free]
+            assert {"study_notes", "video_tutorial", "topical_test", "past_paper"} <= {
+                resource.resource_type for resource in samples
+            }, (curriculum, level, subject)
+            notes = next(item for item in samples if item.resource_type == "study_notes")
+            video = next(item for item in samples if item.resource_type == "video_tutorial")
+            drill = next(item for item in samples if item.resource_type == "topical_test")
+            assert "Worked example" in notes.content_html
+            assert video.video_url.startswith("https://www.youtube.com/results?")
+            assert drill.practice_json and drill.practice_json["explanation"]
+            assert any(
+                item.resource_type == "past_paper" and item.pdf_filename
+                for item in samples
+            )
+            assert any(
+                item.resource_type == "past_paper" and not item.is_free
+                for item in resources
+            )
+        before = ResourceItem.query.count()
+        seed_resource_library_data()
+        assert ResourceItem.query.count() == before
+
+
 def test_health_and_public_catalog_routes(client):
     assert client.get("/healthz").get_json() == {"status": "ok"}
     for path in ("/", "/cambridge", "/cbc", "/courses", "/exams"):
@@ -221,6 +262,23 @@ def test_seeded_lesson_has_instant_practice_with_explanation(client):
     assert b"Check Your Understanding (Instant Practice)" in response.data
     assert b"data-explanation=" in response.data
     assert b"Use a common denominator of 4" in response.data
+
+
+def test_lesson_tabs_surface_free_samples_and_a_five_question_drill(client):
+    login(client)
+    with client.application.app_context():
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).one()
+        course_id, lesson_id = course.id, course.lessons[0].id
+    response = client.get(f"/course/{course_id}/lesson/{lesson_id}")
+    assert response.status_code == 200
+    assert b"FREE SAMPLE NOTES" in response.data
+    assert b"Worked Past Paper Preview" in response.data
+    assert b"5-Question Quick Drill" in response.data
+    assert response.data.count(b'class="quick-drill-item"') == 5
+    assert b"Video Tutorial" in response.data
+    assert b"panel-resources" in response.data
 
 
 def test_seeder_restores_missing_practice_questions_without_duplicate_rows(client):
@@ -1008,6 +1066,89 @@ def test_verified_tutor_can_publish_sanitized_material_and_embed_video(client):
     assert b"Use a direct YouTube, Vimeo, or HTTPS MP4 video link." in response.data
 
 
+def test_tutor_material_can_be_linked_to_a_lesson_and_earns_usage_royalties(client):
+    login(client, "tutor@eliterevision.test")
+    with client.application.app_context():
+        course = Course.query.filter_by(
+            title="Stage 6 Mathematics: Fractions, Ratios & Geometry"
+        ).one()
+        lesson = course.lessons[0]
+        course_id, lesson_id = course.id, lesson.id
+
+    published = client.post("/tutor/studio", data={
+        "action": "publish",
+        "title": "Linked lesson fraction notes",
+        "resource_type": "study_notes",
+        "lesson_id": str(lesson_id),
+        "notes_html": "<p>Use equivalent fractions to compare values.</p>",
+        "worked_example": "<p>2/4 = 1/2.</p>",
+        "is_free": "on",
+    }, follow_redirects=True)
+    assert published.status_code == 200
+    with client.application.app_context():
+        material = ResourceItem.query.filter_by(
+            title="Linked lesson fraction notes"
+        ).one()
+        material_id = material.id
+        tutor_id = material.author_id
+        assert material.course_id == course_id
+        assert material.lesson_id == lesson_id
+        assert (
+            material.curriculum,
+            material.level,
+            material.subject,
+        ) == ("Cambridge International", "Stage 6", "Mathematics")
+
+    tutor_quiz = client.post("/tutor/studio", data={
+        "action": "publish",
+        "title": "Linked lesson tutor quiz",
+        "resource_type": "topical_test",
+        "lesson_id": str(lesson_id),
+        "question_text": "Which fraction is equivalent to one half?",
+        "option_a": "2/4",
+        "option_b": "2/3",
+        "option_c": "3/5",
+        "option_d": "1/3",
+        "correct_option": "A",
+        "explanation": "Multiply both parts of 1/2 by two.",
+        "is_free": "on",
+    }, follow_redirects=True)
+    assert tutor_quiz.status_code == 200
+
+    client.post("/logout")
+    login(client)
+    lesson_page = client.get(f"/course/{course_id}/lesson/{lesson_id}")
+    assert lesson_page.status_code == 200
+    assert b"Linked lesson fraction notes" in lesson_page.data
+    assert b"Which fraction is equivalent to one half?" in lesson_page.data
+    assert b"TUTOR-PUBLISHED QUICK QUIZ" in lesson_page.data
+    assert b"Open this topical quiz and review its explanation" in lesson_page.data
+    detail = client.get(f"/resources/{material_id}")
+    assert detail.status_code == 200
+    completed = client.post(
+        f"/resources/{material_id}/complete", follow_redirects=True
+    )
+    assert completed.status_code == 200
+    assert b"Revision activity saved to your progress." in completed.data
+
+    client.post("/logout")
+    login(client, "tutor@eliterevision.test")
+    studio = client.get("/tutor/studio")
+    assert studio.status_code == 200
+    assert b"CONTENT &amp; TUITION EARNINGS LEDGER" in studio.data
+    with client.application.app_context():
+        item = db.session.get(ResourceItem, material_id)
+        assert item.view_count >= 1
+        assert item.completion_count == 1
+        usage = ResourceUsage.query.filter_by(
+            resource_id=material_id,
+            user_id=User.query.filter_by(email="student@eliterevision.test").one().id,
+        ).one()
+        assert usage.royalty_usd > 0 or usage.royalty_kes > 0
+        tutor = Tutor.query.filter_by(user_id=tutor_id).one()
+        assert tutor.verified
+
+
 def test_tutor_material_upload_edit_delete_and_authenticated_download(client):
     login(client, "tutor@eliterevision.test")
     response = client.post(
@@ -1259,6 +1400,99 @@ def test_school_onboarding_payment_and_tenant_scoped_assessments(client):
     report = client.get(f"/school-report/{student_one_id}")
     assert report.status_code == 200
     assert b"TERM PROGRESS REPORT" in report.data
+    pdf_report = client.get(
+        f"/school-report/{student_one_id}?format=pdf&start=2020-01-01&end=2099-12-31"
+    )
+    assert pdf_report.status_code == 200
+    assert pdf_report.mimetype == "application/pdf"
+    assert pdf_report.data.startswith(b"%PDF-1.4")
+    invalid_period = client.get(
+        f"/school-report/{student_one_id}?start=2026-02-01&end=2026-01-01"
+    )
+    assert invalid_period.status_code == 400
+
+
+def test_school_assigns_library_resources_and_tutors_can_join_by_code(client):
+    created = client.post("/schools", data={
+        "action": "create",
+        "school_name": "Resource Academy",
+        "full_name": "Resource Principal",
+        "email": "resource.principal@example.test",
+        "password": "SecureSchoolPassword",
+        "curriculum_focus": "Kenya CBC",
+        "country": "Kenya",
+        "subscription_tier": "Starter School",
+    }, follow_redirects=True)
+    assert created.status_code == 200
+    with client.application.app_context():
+        school = School.query.filter_by(name="Resource Academy").one()
+        school_code = school.code
+        free_resource = ResourceItem.query.filter_by(
+            curriculum="Kenya CBC",
+            level="Junior School / KJSEA (Grades 7–9)",
+            subject="Mathematics",
+            resource_type="study_notes",
+            is_free=True,
+            is_published=True,
+        ).first()
+        assert free_resource is not None
+        resource_id = free_resource.id
+
+    class_response = client.post("/school-admin", data={
+        "action": "create_class",
+        "name": "Grade 8 East",
+        "grade": "Grade 8",
+        "curriculum": "Kenya CBC",
+    }, follow_redirects=True)
+    assert class_response.status_code == 200
+    with client.application.app_context():
+        school = School.query.filter_by(name="Resource Academy").one()
+        school_class = SchoolClass.query.filter_by(
+            school_id=school.id, name="Grade 8 East"
+        ).one()
+        school_id, class_id = school.id, school_class.id
+
+    assigned = client.post("/school-admin", data={
+        "action": "assign",
+        "class_id": str(class_id),
+        "resource_id": str(resource_id),
+        "title": "Grade 8 free notes",
+        "instructions": "Review the notes before class.",
+    }, follow_redirects=True)
+    assert assigned.status_code == 200
+    assert b"Grade 8 free notes" in assigned.data
+    with client.application.app_context():
+        assignment = SchoolAssignment.query.filter_by(
+            school_id=school_id, title="Grade 8 free notes"
+        ).one()
+        assert assignment.resource_id == resource_id
+        assignment_id = assignment.id
+
+    client.post("/logout")
+    login(client)
+    joined = client.post("/schools/join", data={
+        "school_code": school_code,
+        "class_name": "Grade 8 East",
+    }, follow_redirects=True)
+    assert joined.status_code == 200
+    student_assignment = client.get(f"/school/assignments/{assignment_id}")
+    assert student_assignment.status_code == 200
+    assert b"Grade 8 free notes" in student_assignment.data
+    assert f"/resources/{resource_id}".encode() in student_assignment.data
+
+    client.post("/logout")
+    login(client, "tutor@eliterevision.test")
+    tutor_joined = client.post("/schools/join", data={
+        "school_code": school_code,
+        "class_name": "Grade 8 East",
+    }, follow_redirects=True)
+    assert tutor_joined.status_code == 200
+    profile = client.get("/tutor/profile")
+    assert profile.status_code == 200
+    assert b"Resource Academy" in profile.data
+    school_workspace = client.get("/school-admin")
+    assert school_workspace.status_code == 200
+    assert b"Resource Academy" in school_workspace.data
 
 
 def test_school_mpay_request_approval_activates_tier(client):
@@ -1277,6 +1511,7 @@ def test_school_mpay_request_approval_activates_tier(client):
     response = client.post("/schools", data={
         "action": "payment",
         "subscription_tier": "Campus Pro",
+        "billing_period": "annual",
         "method": "M-Pesa",
         "transaction_code": "PAY123456789",
     }, follow_redirects=True)
@@ -1285,6 +1520,9 @@ def test_school_mpay_request_approval_activates_tier(client):
         school = School.query.filter_by(name="Payment Test Academy").one()
         assert school.is_active
         payment = SchoolPayment.query.filter_by(school_id=school.id).one()
+        assert payment.billing_period == "annual"
+        assert payment.amount_usd > 1000
+        assert payment.amount_kes > 100000
         payment_id = payment.id
     client.get("/logout")
     login(client, "admin@eliterevision.test")
@@ -1296,4 +1534,5 @@ def test_school_mpay_request_approval_activates_tier(client):
         school = School.query.filter_by(name="Payment Test Academy").one()
         assert school.is_active
         assert school.subscription_tier == "Campus Pro"
+        assert school.subscription_period == "annual"
         assert school.student_limit == 1500
