@@ -57,34 +57,33 @@
     </div>
     <section class="portal-selector" aria-labelledby="portal-selector-title">
       <header class="portal-selector-heading">
-        <span class="portal-eyebrow">CHOOSE YOUR PORTAL</span>
-        <h2 id="portal-selector-title">Who Is Elite Revision For?</h2>
-        <p>Start with the space that fits what you need today.</p>
+        <span class="portal-eyebrow">FAST ROUTES INTO THE PLATFORM</span>
+        <h2 id="portal-selector-title">Quick Access Portals</h2>
       </header>
       <div class="portal-selector-grid">
         <article class="portal-selector-card">
           <span class="portal-selector-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H12v17H5.5A2.5 2.5 0 0 0 3 22z"/><path d="M21 5.5A2.5 2.5 0 0 0 18.5 3H12v17h6.5a2.5 2.5 0 0 1 2.5 2z"/></svg></span>
-          <h3>Learners &amp; Parents</h3>
-          <p>Free Cambridge &amp; CBC notes, tests and progress reports.</p>
-          <div class="portal-selector-actions"><a href="{{ url_for('register', role='student') }}">Create free account <span aria-hidden="true">→</span></a><a href="{{ url_for('login') }}">Login</a><a href="{{ url_for('resource_library') }}">Browse free notes</a></div>
+          <h3>Students &amp; Parents</h3>
+          <p>Open your learning portal or create an account.</p>
+          <div class="portal-selector-actions"><a href="{{ url_for('login') }}">Login <span aria-hidden="true">→</span></a><a href="{{ url_for('register') }}">Register</a></div>
         </article>
         <article class="portal-selector-card">
           <span class="portal-selector-icon portal-selector-icon-gold" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1z"/><path d="m16 11 2 2 4-5"/></svg></span>
           <h3>Tutors &amp; Creators</h3>
-          <p>Upload notes, videos and past papers, then earn royalties.</p>
-          <div class="portal-selector-actions"><a href="{{ url_for('register', role='tutor') }}">Join as a tutor <span aria-hidden="true">→</span></a><a href="{{ url_for('tutor_studio') }}">Tutor Studio login</a></div>
+          <p>Publish learning resources and manage your creator studio.</p>
+          <div class="portal-selector-actions"><a href="{{ url_for('tutor_studio') }}">Open Tutor Studio <span aria-hidden="true">→</span></a><a href="{{ url_for('register', role='tutor') }}">Register as a tutor</a></div>
         </article>
         <article class="portal-selector-card">
           <span class="portal-selector-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/><path d="M8 10h.01M12 10h.01M16 10h.01"/></svg></span>
-          <h3>Partner Schools (LMS)</h3>
-          <p>Onboard your school, manage streams and share termly reports.</p>
-          <div class="portal-selector-actions"><a href="{{ url_for('schools') }}">Explore school portal <span aria-hidden="true">→</span></a><a href="{{ url_for('school_admin') }}">School workspace login</a></div>
+          <h3>Schools LMS</h3>
+          <p>Register a school or open your admin workspace.</p>
+          <div class="portal-selector-actions"><a href="{{ url_for('schools') }}">School portal <span aria-hidden="true">→</span></a><a href="{{ url_for('school_admin') }}">School admin login</a></div>
         </article>
         <article class="portal-selector-card">
           <span class="portal-selector-icon portal-selector-icon-gold" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/></svg></span>
-          <h3>Subscriptions &amp; Payments</h3>
-          <p>M-Pesa Paybill <strong>522522</strong> (Account <strong>7971204</strong>), card or PayPal where enabled.</p>
-          <div class="portal-selector-actions"><a href="{{ url_for('pricing') }}">Compare plans <span aria-hidden="true">→</span></a><a href="{{ url_for('subscribe') }}">Go to checkout</a></div>
+          <h3>Payments &amp; Plans</h3>
+          <p>Compare subscriptions or continue to secure checkout.</p>
+          <div class="portal-selector-actions"><a href="{{ url_for('pricing') }}">Plans &amp; pricing <span aria-hidden="true">→</span></a><a href="{{ url_for('subscribe') }}">Subscribe / pay now</a></div>
         </article>
       </div>
     </section>

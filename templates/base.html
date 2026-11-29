@@ -49,25 +49,33 @@
   <main>{% block content %}{% endblock %}</main>
   <footer class="footer">
     <div class="footer-layout">
-      <div class="footer-overview">
-        <div class="footer-brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 28"><path d="M16 7.5C12.8 4.8 8.6 4 3.5 4v17c5.1 0 9.3.8 12.5 3.5m0-17C19.2 4.8 23.4 4 28.5 4v17c-5.1 0-9.3.8-12.5 3.5m0-17v17"/></svg></span><strong>Elite Revision</strong></div>
-        <p>Learn. Practise. Prepare. Succeed.</p>
-        <span><a href="{{ url_for('resource_library') }}">Learning library</a> · <a href="{{ url_for('tutors') }}">Live tutors</a> · Cambridge International · Kenya CBC</span>
-      </div>
-      <nav class="footer-portals" aria-labelledby="footer-portals-title">
-        <h2 id="footer-portals-title">Portals &amp; Access</h2>
-        <a href="{{ url_for('login') }}">Learner &amp; Parent Login</a>
-        <a href="{{ url_for('tutor_studio') }}">Tutor Studio Login</a>
-        <div class="footer-link-group">
-          <a href="{{ url_for('schools') }}">School Portal &amp; Registration</a>
-          <a class="footer-secondary-link" href="{{ url_for('school_admin') }}">Open School Workspace</a>
-        </div>
-        <div class="footer-link-group">
-          <a href="{{ url_for('pricing') }}">Plans, M-Pesa &amp; Diaspora Payments</a>
-          <a class="footer-secondary-link" href="{{ url_for('subscribe') }}">Continue to Checkout</a>
-        </div>
-        <a href="{{ url_for('admin_dashboard') }}">System Admin Console</a>
+      <nav class="footer-column" aria-labelledby="footer-learning-title">
+        <h2 id="footer-learning-title">Learning &amp; Revision</h2>
+        <a href="{{ url_for('cambridge_catalog') }}">Cambridge International</a>
+        <a href="{{ url_for('cbc_catalog') }}">Kenya CBC</a>
+        <a href="/exams">Examination Centre</a>
+        <a href="{{ url_for('tutors') }}">Live Online Tutors</a>
       </nav>
+      <nav class="footer-column" aria-labelledby="footer-portals-title">
+        <h2 id="footer-portals-title">Portals &amp; Logins</h2>
+        <a href="{{ url_for('login') }}">Learner &amp; Parent Login</a>
+        <div class="footer-link-group">
+          <a href="{{ url_for('tutor_studio') }}">Tutor Creator Studio</a>
+          <a href="{{ url_for('schools') }}">School Admin &amp; Onboarding</a>
+          <a href="{{ url_for('school_admin') }}">School Workspace Login</a>
+        </div>
+        <a href="{{ url_for('admin_dashboard') }}">System Admin Dashboard</a>
+      </nav>
+      <nav class="footer-column" aria-labelledby="footer-billing-title">
+        <h2 id="footer-billing-title">Subscriptions &amp; Billing</h2>
+        <a href="{{ url_for('pricing') }}">Plans &amp; Pricing</a>
+        <a href="{{ url_for('subscribe') }}">Subscribe / Pay Now</a>
+      </nav>
+    </div>
+    <div class="footer-bottom">
+      <div class="footer-brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 28"><path d="M16 7.5C12.8 4.8 8.6 4 3.5 4v17c5.1 0 9.3.8 12.5 3.5m0-17C19.2 4.8 23.4 4 28.5 4v17c-5.1 0-9.3.8-12.5 3.5m0-17v17"/></svg></span><strong>Elite Revision</strong></div>
+      <span>Learn. Practise. Prepare. Succeed.</span>
+      <a href="{{ url_for('resource_library') }}">Browse the learning library</a>
     </div>
   </footer>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>

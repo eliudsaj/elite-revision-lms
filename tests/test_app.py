@@ -80,16 +80,15 @@ def test_homepage_is_focused_and_has_single_clean_navigation(client):
     assert b"dashboard_preview.html" not in response.data
     assert b"course-card" not in response.data
     assert b"$12 USD" not in response.data
-    assert b"Paybill" in response.data and b"522522" in response.data
     assert response.data.count(b'<nav class="main-nav"') == 1
     assert b">Login</a>" in response.data
     assert b"Create Free Account" in response.data
     assert b'aria-controls="primary-navigation"' in response.data
-    assert b"Who Is Elite Revision For?" in response.data
-    assert b"Learners &amp; Parents" in response.data
+    assert b"Quick Access Portals" in response.data
+    assert b"Students &amp; Parents" in response.data
     assert b"Tutors &amp; Creators" in response.data
-    assert b"Partner Schools (LMS)" in response.data
-    assert b"Subscriptions &amp; Payments" in response.data
+    assert b"Schools LMS" in response.data
+    assert b"Payments &amp; Plans" in response.data
     dashboard = login(client)
     assert dashboard.status_code == 200
     assert b"Study materials" in dashboard.data
@@ -784,19 +783,23 @@ def test_portal_navigation_and_footer_links_are_present(client):
         (b">Live Tutors</a>", b'href="/tutors"'),
         (b">For Schools</a>", b'href="/schools"'),
         (b"Pricing &amp; Payments", b'href="/pricing"'),
+        (b"Cambridge International", b'href="/cambridge"'),
+        (b"Kenya CBC", b'href="/cbc"'),
+        (b"Examination Centre", b'href="/exams"'),
+        (b"Live Online Tutors", b'href="/tutors"'),
         (b"Learner &amp; Parent Login", b'href="/login"'),
-        (b"Tutor Studio Login", b'href="/tutor/studio"'),
-        (b"School Portal &amp; Registration", b'href="/schools"'),
-        (b"Open School Workspace", b'href="/school-admin"'),
-        (b"Plans, M-Pesa &amp; Diaspora Payments", b'href="/pricing"'),
-        (b"Continue to Checkout", b'href="/subscribe"'),
-        (b"System Admin Console", b'href="/admin"'),
+        (b"Tutor Creator Studio", b'href="/tutor/studio"'),
+        (b"School Admin &amp; Onboarding", b'href="/schools"'),
+        (b"School Workspace Login", b'href="/school-admin"'),
+        (b"System Admin Dashboard", b'href="/admin"'),
+        (b"Plans &amp; Pricing", b'href="/pricing"'),
+        (b"Subscribe / Pay Now", b'href="/subscribe"'),
     ):
         assert label in response.data
         assert href in response.data
-    assert b"Cambridge &amp; CBC notes, tests and progress reports" in response.data
-    assert b"Upload notes, videos and past papers" in response.data
-    assert b"manage streams and share termly reports" in response.data
+    assert b"Open your learning portal or create an account" in response.data
+    assert b"Register a school or open your admin workspace" in response.data
+    assert b"Compare subscriptions or continue to secure checkout" in response.data
 
 
 def test_pricing_and_checkout_show_individual_and_school_payment_options(client):
