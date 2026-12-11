@@ -102,6 +102,16 @@ Demo logins all use `Learn123!`:
 
 Never enable demo mode or use these credentials on a public production deployment.
 
+### Mock EdTech accounts
+
+`mock_auth_config.json` contains mock RBAC accounts for Kenya CBC, Cambridge IGCSE, parent, tutor, school admin, school teacher, and system admin flows. Seed or refresh them idempotently with:
+
+```bash
+python seed_edtech_demo.py
+```
+
+The script initializes/upgrades the database, hashes each password, upserts users and tutor profiles, links Baraka to Grace, creates active learner subscriptions, and creates approved M-Pesa/card billing records for the parent and Nyandarua Academy. The configuration is for local/staging mock authentication only; never use it in a public production deployment.
+
 ## Tuition bookings and payments
 
 Verified tutors can be booked in a learner's selected local time zone. Session times are stored in UTC. Jitsi rooms are generated per booking; Google Meet and Zoom classroom URLs can be configured in the tutor profile.

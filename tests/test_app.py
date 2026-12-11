@@ -24,6 +24,7 @@ from app import (
     SchoolPayment,
     Subscription,
     Tutor,
+    TutorReview,
     TutorGroupSession,
     TutorPayout,
     TuitionBooking,
@@ -34,6 +35,7 @@ from app import (
     seed_curriculum_data,
     seed_resource_library_data,
 )
+from seed_edtech_demo import seed_edtech_demo_data
 
 
 @pytest.fixture()
@@ -845,6 +847,229 @@ def test_register_tutor_pending_admin_verification(client):
     assert response.status_code == 200
     with client.application.app_context():
         assert db.session.get(Tutor, tutor_id).verified
+
+
+def test_edtech_mock_seed_is_idempotent_and_routes_roles(client):
+    seed_edtech_demo_data()
+    seed_edtech_demo_data()
+
+    with client.application.app_context():
+        baraka = User.query.filter_by(email="baraka.cbc@demo-edu.co.ke").one()
+        maya = User.query.filter_by(email="maya.igcse@demo-edu.co.ke").one()
+        grace = User.query.filter_by(email="grace.parent@demo-edu.co.ke").one()
+        kelvin = User.query.filter_by(email="kelvin.tutor@demo-edu.co.ke").one()
+        school_admin = User.query.filter_by(
+            email="admin@nyandarua-academy.ac.ke"
+        ).one()
+        school_teacher = User.query.filter_by(
+            email="s.otieno@nyandarua-academy.ac.ke"
+        ).one()
+        system_admin = User.query.filter_by(
+            email="sysadmin@demo-edu.co.ke"
+        ).one()
+        assert baraka.curriculum == "KENYA_CBC"
+        assert baraka.grade_level == "Grade 8"
+        assert baraka.parent_id == grace.id
+        assert maya.curriculum == "CAMBRIDGE_IGCSE"
+        assert maya.grade_level == "Year 10"
+        assert maya.exam_centre_access
+        assert kelvin.role == "tutor"
+        assert Tutor.query.filter_by(user_id=kelvin.id).one().verified
+        assert school_admin.role == "school_admin"
+        assert school_teacher.role == "school_teacher"
+        assert school_admin.school_id == school_teacher.school_id
+        assert school_admin.school.student_limit == 250
+        assert school_admin.school.is_active
+        assert system_admin.role == "system_admin"
+        assert Subscription.query.filter_by(student_id=baraka.id).one().status == "active"
+        assert Subscription.query.filter_by(student_id=maya.id).one().status == "active"
+        assert PaymentSubmission.query.filter_by(
+            transaction_code="MPESA-PARENT-2026"
+        ).one().status == "approved"
+        assert SchoolPayment.query.filter_by(
+            school_id=school_admin.school_id,
+            method="Card",
+        ).one().status == "approved"
+        assert baraka.check_password("Learn@2026!")
+        assert grace.check_password("Parent@2026!")
+
+    login_redirects = (
+        ("baraka.cbc@demo-edu.co.ke", "Learn@2026!", "/dashboard"),
+        ("grace.parent@demo-edu.co.ke", "Parent@2026!", "/parent"),
+        ("kelvin.tutor@demo-edu.co.ke", "Tutor@2026!", "/tutor/studio"),
+        ("admin@nyandarua-academy.ac.ke", "School@2026!", "/school-admin"),
+        ("s.otieno@nyandarua-academy.ac.ke", "Teach@2026!", "/school-admin"),
+        ("sysadmin@demo-edu.co.ke", "Root@2026!", "/admin"),
+    )
+    for email, password, redirect in login_redirects:
+        response = client.post(
+            "/login",
+            data={"email": email, "password": password},
+            follow_redirects=False,
+        )
+        assert response.status_code == 302
+        assert response.location.endswith(redirect)
+        client.post("/logout")
+
+    login(client, "sysadmin@demo-edu.co.ke", "Root@2026!")
+    assert client.get("/admin/payments").status_code == 200
+    client.post("/logout")
+    login(client, "s.otieno@nyandarua-academy.ac.ke", "Teach@2026!")
+    assert client.get("/school-admin").status_code == 200
+
+
+def test_tutor_trust_pipeline_cv_fee_admin_approval_and_public_badges(client):
+    login(client, "tutor@eliterevision.test")
+    upload = client.post(
+        "/tutor/profile",
+        data={
+            "action": "upload_documents",
+            "cv_file": (BytesIO(b"PK\x03\x04cv contents"), "cv.docx"),
+            "certificate_file": (
+                BytesIO(b"%PDF-certificate contents"),
+                "certificate.pdf",
+            ),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert upload.status_code == 200
+    with client.application.app_context():
+        tutor = Tutor.query.filter_by(
+            user_id=User.query.filter_by(email="tutor@eliterevision.test").one().id
+        ).one()
+        assert tutor.cv_object_key.startswith("uploads/tutor-docs/")
+        assert tutor.certificate_object_key.startswith("uploads/tutor-docs/")
+        assert os.path.isfile(os.path.join(
+            client.application.static_folder, tutor.cv_object_key
+        ))
+        assert os.path.isfile(os.path.join(
+            client.application.static_folder, tutor.certificate_object_key
+        ))
+        tutor_id = tutor.id
+
+    fee = client.post(
+        "/tutor/profile",
+        data={
+            "action": "submit_fee",
+            "commitment_fee_reference": "MPESA-ABC123",
+            "commitment_fee_amount": "2500",
+        },
+        follow_redirects=True,
+    )
+    assert fee.status_code == 200
+    with client.application.app_context():
+        tutor = db.session.get(Tutor, tutor_id)
+        assert tutor.commitment_fee_status == "pending"
+        assert tutor.commitment_fee_reference == "MPESA-ABC123"
+
+    client.post("/logout")
+    login(client, "admin@eliterevision.test")
+    approved = client.post(
+        f"/admin/tutors/{tutor_id}/approve-fee",
+        follow_redirects=True,
+    )
+    assert approved.status_code == 200
+    verified = client.post(
+        f"/admin/tutors/{tutor_id}/verify",
+        data={
+            "is_verified": "on",
+            "cv_screened": "on",
+            "tsc_academic_verified": "on",
+            "fee_verified": "on",
+            "verification_notes": "Documents and fee checked",
+        },
+        follow_redirects=True,
+    )
+    assert verified.status_code == 200
+    with client.application.app_context():
+        tutor = db.session.get(Tutor, tutor_id)
+        assert tutor.verified
+        assert tutor.cv_screened
+        assert tutor.tsc_academic_verified
+        assert tutor.fee_verified
+        assert tutor.commitment_fee_status == "paid"
+        tutor.intro_video_url = "https://www.youtube-nocookie.com/embed/abc123"
+        student = User.query.filter_by(email="student@eliterevision.test").one()
+        db.session.add(TuitionBooking(
+            tutor_id=tutor.id,
+            student_id=student.id,
+            subject="Mathematics",
+            scheduled_utc=datetime.now(timezone.utc).replace(tzinfo=None),
+            student_timezone="Africa/Nairobi",
+            status="completed",
+        ))
+        db.session.commit()
+
+    admin_documents = client.get(f"/admin/tutors/{tutor_id}/documents/cv")
+    assert admin_documents.status_code == 200
+    assert admin_documents.data.startswith(b"PK\x03\x04")
+    client.post("/logout")
+    login(client)
+    directory = client.get("/tutors")
+    assert directory.status_code == 200
+    assert b"CV Screened" in directory.data
+    assert b"TSC/Academic Verified" in directory.data
+    assert b"Fee Verified" in directory.data
+    assert b"Watch tutor intro video" in directory.data
+    assert b"1</strong> completed sessions" in directory.data
+
+
+def test_tutor_review_requires_completed_verified_booking(client):
+    login(client)
+    with client.application.app_context():
+        tutor = Tutor.query.filter_by(verified=True).first()
+        student = User.query.filter_by(email="student@eliterevision.test").one()
+        booking = TuitionBooking(
+            tutor_id=tutor.id,
+            student_id=student.id,
+            subject="Mathematics",
+            scheduled_utc=datetime.now(timezone.utc).replace(tzinfo=None),
+            student_timezone="Africa/Nairobi",
+            status="confirmed",
+        )
+        db.session.add(booking)
+        db.session.commit()
+        booking_id = booking.id
+
+    incomplete = client.post(
+        "/tutors/reviews",
+        data={"booking_id": str(booking_id), "rating": "5", "comment": "Helpful"},
+    )
+    assert incomplete.status_code == 409
+
+    with client.application.app_context():
+        booking = db.session.get(TuitionBooking, booking_id)
+        booking.status = "completed"
+        booking.tutor.verified = False
+        db.session.commit()
+    unverified = client.post(
+        "/tutors/reviews",
+        data={"booking_id": str(booking_id), "rating": "5", "comment": "Helpful"},
+    )
+    assert unverified.status_code == 409
+
+    with client.application.app_context():
+        booking = db.session.get(TuitionBooking, booking_id)
+        booking.tutor.verified = True
+        db.session.commit()
+    submitted = client.post(
+        "/tutors/reviews",
+        data={"booking_id": str(booking_id), "rating": "5", "comment": "Helpful"},
+        follow_redirects=True,
+    )
+    assert submitted.status_code == 200
+    with client.application.app_context():
+        review = TutorReview.query.filter_by(booking_id=booking_id).one()
+        assert review.rating == 5
+        assert review.comment == "Helpful"
+        assert review.tutor.review_count > 0
+        assert 1 <= review.tutor.rating <= 5
+    duplicate = client.post(
+        "/tutors/reviews",
+        data={"booking_id": str(booking_id), "rating": "4", "comment": "Again"},
+    )
+    assert duplicate.status_code == 409
 
 
 def test_portal_navigation_and_footer_links_are_present(client):

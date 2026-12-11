@@ -8,10 +8,17 @@
     {% for tutor in tutors %}
     <article class="tutor-card">
       <div class="tutor-card-head"><div class="tutor-avatar">{{ tutor.full_name[0] }}</div><span class="verified-pill"><i>✓</i> Verified</span></div>
+      <div class="tutor-trust-badges">
+        {% if tutor.cv_screened %}<span>CV Screened</span>{% endif %}
+        {% if tutor.tsc_academic_verified %}<span>TSC/Academic Verified</span>{% endif %}
+        {% if tutor.fee_verified %}<span>Fee Verified</span>{% endif %}
+      </div>
       <h3>{{ tutor.full_name }}</h3><span class="tutor-curriculum">{{ tutor.curriculum }}</span>
       <div class="tutor-rating" aria-label="Rated {{ '%.1f'|format(tutor.rating) }} out of 5">★ {{ '%.1f'|format(tutor.rating) }} <small>({{ tutor.review_count }} learner reviews)</small></div>
       <p class="tutor-credentials"><strong>Credentials</strong> · {{ tutor.tsc_credentials }}{% if tutor.cambridge_credentials %} · {{ tutor.cambridge_credentials }}{% endif %}</p>
       <p class="tutor-bio">{{ tutor.bio }}</p>
+      <div class="tutor-trust-metrics"><span><strong>{{ trust_stats[tutor.id].completed_sessions }}</strong> completed sessions</span><span><strong>{{ trust_stats[tutor.id].published_materials }}</strong> published materials</span></div>
+      {% if tutor.intro_video_url %}<a class="portal-text-link" href="{{ tutor.intro_video_url }}" target="_blank" rel="noopener">Watch tutor intro video ↗</a>{% endif %}
       <div class="tutor-subjects">{% for subject in tutor.subjects %}<span>{{ subject }}</span>{% endfor %}</div>
       <div class="tutor-rates"><div><strong>${{ '%.0f'|format(tutor.hourly_rate_usd) }}</strong><small>USD / hour</small></div><div><strong>KES {{ '%.0f'|format(tutor.hourly_rate_kes) }}</strong><small>Kenyan shillings / hour</small></div></div>
       <div class="tutor-card-bottom"><span>◷ {{ student_timezones.get(tutor.timezone, tutor.timezone) }}{% if tutor.availability_summary %}<small class="tutor-availability">{{ tutor.availability_summary }}</small>{% endif %}</span>
@@ -19,9 +26,32 @@
         {% elif current_user.is_authenticated %}<span class="muted-copy">Learner booking</span>
         {% else %}<a class="button button-green" href="{{ url_for('login', next=url_for('tutors')) }}">Book a session <span>→</span></a>{% endif %}
       </div>
+      {% if tutor.reviews %}
+      <div class="verified-reviews"><strong>Verified completed-session reviews</strong>{% for review in tutor.reviews[:3] %}<p><span>★ {{ review.rating }}/5</span> {{ review.comment or 'Completed-session learner review.' }}</p>{% endfor %}</div>
+      {% endif %}
     </article>
     {% else %}<div class="empty-state"><span>✦</span><h3>New teachers are joining soon.</h3><p>Check back to meet your tutor.</p></div>{% endfor %}
   </div>
+  {% if completed_bookings %}
+  <section class="upcoming-sessions">
+    <div class="directory-meta"><div><span class="eyebrow dark-eyebrow">COMPLETED TUITION</span><h2>Review your tutor</h2></div></div>
+    <div class="session-list">
+      {% for booking in completed_bookings %}
+      <article class="session-card">
+        <div class="session-main"><strong>{{ booking.subject }} with {{ booking.tutor.full_name }}</strong><small>{{ booking.scheduled_utc|localtime(booking.student_timezone) }}</small></div>
+        {% if booking.id not in reviewed_booking_ids %}
+        <form method="post" action="{{ url_for('submit_tutor_review') }}" class="tutor-review-form">
+          <input type="hidden" name="booking_id" value="{{ booking.id }}">
+          <label>Rating<select name="rating" required>{% for rating in range(1, 6) %}<option value="{{ rating }}">{{ rating }} star{{ 's' if rating != 1 else '' }}</option>{% endfor %}</select></label>
+          <label>Comment<input name="comment" maxlength="1000" placeholder="How did the session help?"></label>
+          <button class="button button-green button-small">Submit verified review</button>
+        </form>
+        {% else %}<span class="muted-copy">Review submitted</span>{% endif %}
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
   <section class="group-tuition-directory">
     <div class="directory-meta"><div><span class="eyebrow dark-eyebrow">LEARN TOGETHER</span><h2>Small-group revision</h2></div><span class="verified-label">Shared tutor-led classrooms · limited places</span></div>
     <div class="group-session-grid">

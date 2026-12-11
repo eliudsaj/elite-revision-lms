@@ -1,24 +1,77 @@
 {% extends "base.html" %}
 {% block title %}Tutor profile{% endblock %}
 {% block content %}
-<section class="builder-page"><div class="builder-heading"><div><span class="eyebrow dark-eyebrow">TUTOR WORKSPACE</span><h1>Your teaching profile</h1><p>Keep your experience, rates, subjects and availability up to date.</p></div><a class="button button-outline" href="{{ url_for('tutor_materials') }}">My materials</a></div>
-{% if current_user.school %}
+<section class="builder-page">
+  <div class="builder-heading">
+    <div><span class="eyebrow dark-eyebrow">TUTOR WORKSPACE</span><h1>Your teaching profile</h1><p>Complete verification steps, then publish a sample in the tutor studio.</p></div>
+    <a class="button button-outline" href="{{ url_for('tutor_materials') }}">My materials</a>
+  </div>
+
+  {% if current_user.school %}
   <section class="panel join-school-panel"><span class="eyebrow dark-eyebrow">SCHOOL TEACHER</span><h2>{{ current_user.school.name }}</h2><p>Your school workspace and assigned streams are linked to this tutor account.</p><a class="button button-outline button-small" href="{{ url_for('school_admin') }}">Open school workspace →</a></section>
-{% else %}
+  {% else %}
   <section class="panel join-school-panel"><span class="eyebrow dark-eyebrow">JOIN A SCHOOL</span><h2>Teach in a school workspace</h2><p>Enter the join code shared by your principal to manage class assignments and learner reports.</p><form method="post" action="{{ url_for('join_school') }}" class="join-school-form"><label>School join code<input name="school_code" maxlength="32" required></label><button class="button button-green">Join school →</button></form></section>
-{% endif %}
-<form method="post" class="panel tutor-profile-form"><div class="profile-verification {{ 'is-published' if tutor.verified else '' }}">{{ 'Verified tutor' if tutor.verified else 'Awaiting admin verification' }}</div><div class="builder-fields">
-  <label>Curriculum<select name="curriculum"><option {{ 'selected' if tutor.curriculum == 'Cambridge International' else '' }}>Cambridge International</option><option {{ 'selected' if tutor.curriculum == 'Kenya CBC' else '' }}>Kenya CBC</option><option {{ 'selected' if tutor.curriculum == 'Both' else '' }}>Both</option></select></label>
-  <label>Subjects<input name="subjects" value="{{ tutor.subjects|join(', ') }}" required></label>
-  <label>Time zone<select name="timezone">{% for zone, label in student_timezones.items() %}<option value="{{ zone }}" {{ 'selected' if tutor.timezone == zone else '' }}>{{ label }}</option>{% endfor %}</select></label>
-  <label>Hourly rate (USD)<input type="number" min="0" step="0.01" name="hourly_rate_usd" value="{{ tutor.hourly_rate_usd }}" required></label>
-  <label>Hourly rate (KES)<input type="number" min="0" step="1" name="hourly_rate_kes" value="{{ tutor.hourly_rate_kes }}" required></label>
-  <label>Group session rate (USD / learner)<input type="number" min="0" step="0.01" name="group_rate_usd" value="{{ tutor.group_rate_usd }}"></label>
-  <label>Group session rate (KES / learner)<input type="number" min="0" step="1" name="group_rate_kes" value="{{ tutor.group_rate_kes }}"></label>
-  <label>Classroom platform<select name="meeting_platform">{% for platform in ['Jitsi','Google Meet','Zoom'] %}<option {{ 'selected' if tutor.meeting_platform == platform else '' }}>{{ platform }}</option>{% endfor %}</select></label>
-  <label class="builder-wide">Secure classroom URL (required for Google Meet or Zoom)<input type="url" name="meeting_link" value="{{ tutor.meeting_link or '' }}"></label>
-  <label class="builder-wide">Professional biography<textarea name="bio" rows="4">{{ tutor.bio }}</textarea></label>
-  <label>TSC credentials<input name="tsc_credentials" value="{{ tutor.tsc_credentials }}"></label>
-  <label>Cambridge credentials<input name="cambridge_credentials" value="{{ tutor.cambridge_credentials }}"></label>
-</div><label class="check-row"><input type="checkbox" name="is_available" {{ 'checked' if tutor.is_available else '' }}> Available for new tuition bookings</label><button class="button button-green">Save tutor profile</button></form></section>
+  {% endif %}
+
+  <section class="panel tutor-verification-checklist">
+    <div class="profile-verification {{ 'is-published' if tutor.verified else '' }}">{{ 'Verified tutor' if tutor.verified else 'Awaiting admin verification' }}</div>
+    <h2>Tutor trust progress · {{ checklist_complete }}/3 complete</h2>
+    <ol>
+      <li class="{{ 'is-published' if checklist.documents else '' }}"><strong>1. CV &amp; Academic/TSC Credentials</strong><span>{{ 'Uploaded' if checklist.documents else 'Upload both private documents below' }}</span></li>
+      <li class="{{ 'is-published' if checklist.fee else '' }}"><strong>2. Commitment Fee</strong><span>{{ 'Submitted' if checklist.fee else 'Submit your transaction reference below' }}</span></li>
+      <li class="{{ 'is-published' if checklist.sample else '' }}"><strong>3. Sample Material or Quiz</strong><span>{{ 'Published' if checklist.sample else 'Publish one sample in Tutor Studio' }}</span></li>
+    </ol>
+  </section>
+
+  <section class="panel tutor-profile-form">
+    <h2>Private verification documents</h2>
+    <p>CV and academic/TSC credential files are stored privately and shown only to administrators.</p>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="action" value="upload_documents">
+      <div class="builder-fields">
+        <label>CV (PDF, DOC or DOCX)<input name="cv_file" type="file" accept=".pdf,.doc,.docx" required></label>
+        <label>Academic/TSC credential (PDF, DOC or DOCX)<input name="certificate_file" type="file" accept=".pdf,.doc,.docx" required></label>
+      </div>
+      <button class="button button-green">Upload private documents</button>
+    </form>
+  </section>
+
+  <section class="panel tutor-profile-form">
+    <h2>Commitment fee</h2>
+    <p>Pay via M-Pesa Paybill <strong>522522</strong>, Account <strong>7971204</strong>, or use a configured payment link.</p>
+    {% if intasend_payment_link %}<a class="button button-outline button-small" href="{{ intasend_payment_link }}" target="_blank" rel="noopener">IntaSend payment ↗</a>{% endif %}
+    {% if paypal_me_url %}<a class="button button-outline button-small" href="{{ paypal_me_url }}" target="_blank" rel="noopener">PayPal payment ↗</a>{% endif %}
+    <form method="post">
+      <input type="hidden" name="action" value="submit_fee">
+      <div class="builder-fields">
+        <label>M-Pesa/IntaSend transaction code<input name="commitment_fee_reference" maxlength="120" value="{{ tutor.commitment_fee_reference or '' }}" required></label>
+        <label>Amount paid (KES)<input name="commitment_fee_amount" type="number" min="1" step="0.01" value="{{ tutor.commitment_fee_amount or '' }}" required></label>
+      </div>
+      <button class="button button-green">Submit fee for approval</button>
+    </form>
+    {% if tutor.commitment_fee_status != 'unpaid' %}<p><strong>Fee status:</strong> {{ tutor.commitment_fee_status|title }}</p>{% endif %}
+  </section>
+
+  <form method="post" class="panel tutor-profile-form">
+    <input type="hidden" name="action" value="update_profile">
+    <div class="builder-fields">
+      <label>Curriculum<select name="curriculum"><option {{ 'selected' if tutor.curriculum == 'Cambridge International' else '' }}>Cambridge International</option><option {{ 'selected' if tutor.curriculum == 'Kenya CBC' else '' }}>Kenya CBC</option><option {{ 'selected' if tutor.curriculum == 'Both' else '' }}>Both</option></select></label>
+      <label>Subjects<input name="subjects" value="{{ tutor.subjects|join(', ') }}" required></label>
+      <label>Time zone<select name="timezone">{% for zone, label in student_timezones.items() %}<option value="{{ zone }}" {{ 'selected' if tutor.timezone == zone else '' }}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Hourly rate (USD)<input type="number" min="0" step="0.01" name="hourly_rate_usd" value="{{ tutor.hourly_rate_usd }}" required></label>
+      <label>Hourly rate (KES)<input type="number" min="0" step="1" name="hourly_rate_kes" value="{{ tutor.hourly_rate_kes }}" required></label>
+      <label>Group session rate (USD / learner)<input type="number" min="0" step="0.01" name="group_rate_usd" value="{{ tutor.group_rate_usd }}"></label>
+      <label>Group session rate (KES / learner)<input type="number" min="0" step="1" name="group_rate_kes" value="{{ tutor.group_rate_kes }}"></label>
+      <label>Classroom platform<select name="meeting_platform">{% for platform in ['Jitsi','Google Meet','Zoom'] %}<option {{ 'selected' if tutor.meeting_platform == platform else '' }}>{{ platform }}</option>{% endfor %}</select></label>
+      <label class="builder-wide">Secure classroom URL (required for Google Meet or Zoom)<input type="url" name="meeting_link" value="{{ tutor.meeting_link or '' }}"></label>
+      <label class="builder-wide">Professional biography<textarea name="bio" rows="4">{{ tutor.bio }}</textarea></label>
+      <label>TSC credentials<input name="tsc_credentials" value="{{ tutor.tsc_credentials }}"></label>
+      <label>TSC number (optional)<input name="tsc_number" maxlength="80" value="{{ tutor.tsc_number or '' }}"></label>
+      <label>Cambridge credentials<input name="cambridge_credentials" value="{{ tutor.cambridge_credentials }}"></label>
+      <label class="builder-wide">Intro video URL (YouTube or Vimeo)<input type="url" name="intro_video_url" value="{{ tutor.intro_video_url or '' }}" placeholder="https://youtu.be/..."></label>
+    </div>
+    <label class="check-row"><input type="checkbox" name="is_available" {{ 'checked' if tutor.is_available else '' }}> Available for new tuition bookings</label>
+    <button class="button button-green">Save tutor profile</button>
+  </form>
+</section>
 {% endblock %}

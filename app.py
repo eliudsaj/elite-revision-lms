@@ -421,6 +421,14 @@ def normalize_video_embed_url(value):
     raise ValueError("Use a direct YouTube, Vimeo, or HTTPS MP4 video link.")
 
 
+def normalize_intro_video_url(value):
+    normalized = normalize_video_embed_url(value)
+    host = (urlparse(normalized).hostname or "").lower()
+    if host not in {"www.youtube-nocookie.com", "player.vimeo.com"}:
+        raise ValueError("Use a direct YouTube or Vimeo intro video link.")
+    return normalized
+
+
 class Enrollment(db.Model):
     __tablename__ = "enrollments"
     student_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
@@ -456,6 +464,9 @@ class User(UserMixin, db.Model):
     email = db.Column(db.String(255), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default="student")
+    curriculum = db.Column(db.String(40))
+    grade_level = db.Column(db.String(80))
+    exam_centre_access = db.Column(db.Boolean, nullable=False, default=False)
     timezone = db.Column(db.String(64), nullable=False, default="Africa/Nairobi")
     study_streak_days = db.Column(db.Integer, nullable=False, default=0)
     student_link_code = db.Column(db.String(64), unique=True, index=True)
@@ -629,6 +640,18 @@ class Tutor(db.Model):
     bio = db.Column(db.Text, nullable=False, default="")
     tsc_credentials = db.Column(db.String(255), nullable=False, default="")
     cambridge_credentials = db.Column(db.String(255), nullable=False, default="")
+    cv_object_key = db.Column(db.String(500))
+    certificate_object_key = db.Column(db.String(500))
+    commitment_fee_status = db.Column(
+        db.String(20), nullable=False, default="unpaid"
+    )
+    commitment_fee_reference = db.Column(db.String(120))
+    commitment_fee_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    tsc_number = db.Column(db.String(80))
+    intro_video_url = db.Column(db.String(500))
+    cv_screened = db.Column(db.Boolean, nullable=False, default=False)
+    tsc_academic_verified = db.Column(db.Boolean, nullable=False, default=False)
+    fee_verified = db.Column(db.Boolean, nullable=False, default=False)
     verification_notes = db.Column(db.Text)
     verified = db.Column(db.Boolean, nullable=False, default=False)
     curriculum = db.Column(db.String(80), nullable=False)
@@ -649,6 +672,18 @@ class Tutor(db.Model):
     user = db.relationship("User")
     bookings = db.relationship("TuitionBooking", back_populates="tutor")
     group_sessions = db.relationship("TutorGroupSession", back_populates="tutor")
+    reviews = db.relationship(
+        "TutorReview",
+        back_populates="tutor",
+        cascade="all, delete-orphan",
+        order_by="TutorReview.created_at.desc()",
+    )
+    __table_args__ = (
+        db.CheckConstraint(
+            "commitment_fee_status IN ('unpaid', 'pending', 'paid')",
+            name="ck_tutors_commitment_fee_status",
+        ),
+    )
 
 
 class TuitionBooking(db.Model):
@@ -665,8 +700,35 @@ class TuitionBooking(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     tutor = db.relationship("Tutor", back_populates="bookings")
     student = db.relationship("User")
+    review = db.relationship(
+        "TutorReview", back_populates="booking", uselist=False
+    )
     __table_args__ = (
         UniqueConstraint("tutor_id", "scheduled_utc", name="uq_tutor_booking_time"),
+    )
+
+
+class TutorReview(db.Model):
+    __tablename__ = "tutor_reviews"
+    id = db.Column(db.Integer, primary_key=True)
+    tutor_id = db.Column(db.Integer, db.ForeignKey("tutors.id"), nullable=False)
+    reviewer_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    booking_id = db.Column(
+        db.Integer, db.ForeignKey("tuition_bookings.id"), nullable=False, unique=True
+    )
+    rating = db.Column(db.Integer, nullable=False)
+    comment = db.Column(db.Text, nullable=False, default="")
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    tutor = db.relationship("Tutor", back_populates="reviews")
+    reviewer = db.relationship("User")
+    booking = db.relationship("TuitionBooking", back_populates="review")
+    __table_args__ = (
+        db.CheckConstraint(
+            "rating >= 1 AND rating <= 5",
+            name="ck_tutor_reviews_rating",
+        ),
     )
 
 
@@ -954,6 +1016,96 @@ def serve_material_file(file_path, filename, mimetype):
     )
 
 
+def save_tutor_document(uploaded):
+    original_name = secure_filename(uploaded.filename or "")
+    extension = os.path.splitext(original_name)[1].lower()
+    allowed_signatures = {
+        ".pdf": lambda data: data.startswith(b"%PDF-"),
+        ".doc": lambda data: data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+        ".docx": lambda data: data.startswith(b"PK\x03\x04"),
+    }
+    if not original_name or extension not in allowed_signatures:
+        raise ValueError("Choose a PDF, DOC or DOCX document.")
+    data = uploaded.read(current_app.config["MATERIAL_UPLOAD_MAX_BYTES"] + 1)
+    if len(data) > current_app.config["MATERIAL_UPLOAD_MAX_BYTES"]:
+        raise ValueError("The document must be no larger than 8 MB.")
+    if not data or not allowed_signatures[extension](data):
+        raise ValueError("The uploaded document does not match its file type.")
+
+    stored_name = f"{secrets.token_hex(16)}_{original_name[:180]}"
+    mimetype = mimetypes.guess_type(original_name)[0] or "application/octet-stream"
+    if current_app.config["R2_ENABLED"]:
+        object_key = f"tutor-docs/{stored_name}"
+        current_app.config["R2_CLIENT"].put_object(
+            Bucket=current_app.config["R2_BUCKET_NAME"],
+            Key=object_key,
+            Body=BytesIO(data),
+            ContentType=mimetype,
+            ContentDisposition=f'attachment; filename="{original_name}"',
+        )
+        return object_key
+
+    upload_folder = current_app.config["TUTOR_DOCUMENT_UPLOAD_FOLDER"]
+    os.makedirs(upload_folder, exist_ok=True)
+    absolute_path = os.path.join(upload_folder, stored_name)
+    with open(absolute_path, "xb") as destination:
+        destination.write(data)
+    return os.path.relpath(
+        absolute_path, current_app.static_folder
+    ).replace(os.sep, "/")
+
+
+def delete_tutor_document(file_path):
+    if not file_path:
+        return
+    if current_app.config["R2_ENABLED"]:
+        try:
+            current_app.config["R2_CLIENT"].delete_object(
+                Bucket=current_app.config["R2_BUCKET_NAME"],
+                Key=tutor_document_r2_key(file_path),
+            )
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code")
+            if error_code not in {"NoSuchKey", "NoSuchObject", "404", "NotFound"}:
+                raise
+        return
+
+    upload_root = os.path.realpath(
+        current_app.config["TUTOR_DOCUMENT_UPLOAD_FOLDER"]
+    )
+    absolute_path = os.path.realpath(
+        os.path.join(current_app.static_folder, file_path)
+    )
+    if os.path.commonpath((upload_root, absolute_path)) != upload_root:
+        raise ValueError("Refusing to remove a tutor document outside the upload directory.")
+    if os.path.isfile(absolute_path):
+        os.remove(absolute_path)
+
+
+def serve_tutor_document(file_path, filename):
+    if current_app.config["R2_ENABLED"]:
+        safe_filename = secure_filename(filename) or "tutor-document"
+        presigned_url = current_app.config["R2_CLIENT"].generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": current_app.config["R2_BUCKET_NAME"],
+                "Key": tutor_document_r2_key(file_path),
+                "ResponseContentDisposition": (
+                    f'attachment; filename="{safe_filename}"'
+                ),
+            },
+            ExpiresIn=300,
+        )
+        return redirect(presigned_url)
+    return send_from_directory(
+        current_app.static_folder,
+        file_path,
+        mimetype=mimetypes.guess_type(filename)[0] or "application/octet-stream",
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
 def material_r2_key(file_path):
     normalized_path = file_path.replace("\\", "/").lstrip("/")
     for prefix in (
@@ -962,6 +1114,17 @@ def material_r2_key(file_path):
     ):
         if normalized_path.startswith(prefix):
             return f"materials/{normalized_path[len(prefix):]}"
+    return normalized_path
+
+
+def tutor_document_r2_key(file_path):
+    normalized_path = file_path.replace("\\", "/").lstrip("/")
+    for prefix in (
+        "static/uploads/tutor-docs/",
+        "uploads/tutor-docs/",
+    ):
+        if normalized_path.startswith(prefix):
+            return f"tutor-docs/{normalized_path[len(prefix):]}"
     return normalized_path
 
 
@@ -1024,6 +1187,10 @@ def create_app(test_config=None):
         "MATERIAL_UPLOAD_FOLDER",
         os.path.join(app.static_folder, "uploads", "materials"),
     )
+    app.config.setdefault(
+        "TUTOR_DOCUMENT_UPLOAD_FOLDER",
+        os.path.join(app.static_folder, "uploads", "tutor-docs"),
+    )
     if any(
         not Decimal(str(app.config[key])).is_finite()
         or Decimal(str(app.config[key])) < 0
@@ -1065,7 +1232,9 @@ def create_app(test_config=None):
 
     @app.before_request
     def initialize_curriculum_content():
-        if request.path.startswith("/static/uploads/materials/"):
+        if request.path.startswith(
+            ("/static/uploads/materials/", "/static/uploads/tutor-docs/")
+        ):
             abort(404)
         if request.endpoint in {"static", "healthz"} or app.extensions.get(
             "curriculum_content_ready"
@@ -1167,7 +1336,13 @@ def create_app(test_config=None):
             @wraps(view)
             @login_required
             def wrapped(*args, **kwargs):
-                if current_user.role not in roles:
+                if (
+                    current_user.role not in roles
+                    and not (
+                        current_user.role == "system_admin"
+                        and "admin" in roles
+                    )
+                ):
                     abort(403)
                 return view(*args, **kwargs)
             return wrapped
@@ -1644,7 +1819,9 @@ def create_app(test_config=None):
             return redirect(url_for("tutor_studio"))
 
         tutor_lessons = visible_tutor_lessons()
-        materials = ResourceItem.query.filter_by(author_id=tutor.user_id).order_by(
+        materials = ResourceItem.query.filter_by(
+            author_id=tutor.user_id, is_published=True
+        ).order_by(
             ResourceItem.created_at.desc()
         ).all()
         bookings = TuitionBooking.query.filter_by(tutor_id=tutor.id).order_by(
@@ -1656,6 +1833,13 @@ def create_app(test_config=None):
         payouts = TutorPayout.query.filter_by(tutor_id=tutor.id).order_by(
             TutorPayout.requested_at.desc()
         ).limit(50).all()
+        checklist = {
+            "documents": bool(
+                tutor.cv_object_key and tutor.certificate_object_key
+            ),
+            "fee": tutor.commitment_fee_status in {"pending", "paid"},
+            "sample": bool(materials),
+        }
         return render_template(
             "tutor_studio.html",
             tutor=tutor,
@@ -1669,6 +1853,7 @@ def create_app(test_config=None):
             content_royalty_kes=current_app.config["CONTENT_ROYALTY_KES"],
             taxonomy=CURRICULUM_TAXONOMY,
             resource_types=RESOURCE_TYPES,
+            checklist=checklist,
         )
 
     @app.route(
@@ -2090,7 +2275,9 @@ def create_app(test_config=None):
     @app.route("/school-admin", methods=["GET", "POST"])
     @login_required
     def school_admin():
-        if current_user.role not in {"school_admin", "tutor"} or not current_user.school_id:
+        if current_user.role not in {
+            "school_admin", "tutor", "school_teacher"
+        } or not current_user.school_id:
             abort(403)
         school = db.session.get(School, current_user.school_id)
         if not school:
@@ -2107,10 +2294,12 @@ def create_app(test_config=None):
                 teacher_value = request.form.get("teacher_id", "")
                 teacher = None
                 if teacher_value:
-                    teacher = User.query.filter_by(
-                        id=int(teacher_value) if teacher_value.isdigit() else -1,
-                        school_id=school.id,
-                        role="tutor",
+                    teacher = User.query.filter(
+                        User.id == (
+                            int(teacher_value) if teacher_value.isdigit() else -1
+                        ),
+                        User.school_id == school.id,
+                        User.role.in_(["tutor", "school_teacher"]),
                     ).first()
                     if not teacher:
                         abort(400)
@@ -2261,7 +2450,10 @@ def create_app(test_config=None):
             ResourceItem.curriculum, ResourceItem.level, ResourceItem.subject,
             ResourceItem.title,
         ).all()
-        teachers = [member for member in members if member.role == "tutor"]
+        teachers = [
+            member for member in members
+            if member.role in {"tutor", "school_teacher"}
+        ]
         markbook = {
             assignment.id: AssignmentSubmission.query.filter_by(
                 assignment_id=assignment.id
@@ -2506,6 +2698,8 @@ def create_app(test_config=None):
         children = current_user.children if current_user.is_authenticated and current_user.role == "parent" else []
         upcoming_bookings = []
         upcoming_group_bookings = []
+        completed_bookings = []
+        reviewed_booking_ids = set()
         if current_user.is_authenticated:
             student_ids = [current_user.id, *[child.id for child in children]]
             upcoming_bookings = TuitionBooking.query.filter(
@@ -2520,11 +2714,84 @@ def create_app(test_config=None):
                 GroupTuitionBooking.status == "confirmed",
                 TutorGroupSession.scheduled_utc >= datetime.now(timezone.utc).replace(tzinfo=None),
             ).order_by(TutorGroupSession.scheduled_utc).all()
+            completed_bookings = TuitionBooking.query.filter(
+                TuitionBooking.student_id.in_(student_ids),
+                TuitionBooking.status == "completed",
+            ).order_by(TuitionBooking.scheduled_utc.desc()).all()
+            if completed_bookings:
+                reviewed_booking_ids = {
+                    review.booking_id
+                    for review in TutorReview.query.filter(
+                        TutorReview.booking_id.in_(
+                            [booking.id for booking in completed_bookings]
+                        )
+                    ).all()
+                }
+        trust_stats = {}
+        for tutor in available_tutors:
+            trust_stats[tutor.id] = {
+                "completed_sessions": TuitionBooking.query.filter_by(
+                    tutor_id=tutor.id, status="completed"
+                ).count(),
+                "published_materials": (
+                    ResourceItem.query.filter_by(
+                        author_id=tutor.user_id, is_published=True
+                    ).count()
+                    if tutor.user_id else 0
+                ),
+            }
         return render_template(
             "tutors.html", tutors=available_tutors, children=children,
             upcoming_bookings=upcoming_bookings, group_sessions=group_sessions,
             upcoming_group_bookings=upcoming_group_bookings,
+            completed_bookings=completed_bookings,
+            reviewed_booking_ids=reviewed_booking_ids,
+            trust_stats=trust_stats,
         )
+
+    @app.post("/tutors/reviews")
+    @roles_required("student", "parent")
+    def submit_tutor_review():
+        booking = db.session.get(
+            TuitionBooking, request.form.get("booking_id", type=int)
+        )
+        if booking is None:
+            abort(404)
+        allowed_student_ids = [current_user.id]
+        if current_user.role == "parent":
+            allowed_student_ids.extend(child.id for child in current_user.children)
+        if booking.student_id not in allowed_student_ids:
+            abort(403)
+        if booking.status != "completed" or not booking.tutor.verified:
+            abort(409)
+        if TutorReview.query.filter_by(booking_id=booking.id).first():
+            abort(409)
+        try:
+            rating = int(request.form.get("rating", ""))
+        except ValueError:
+            flash("Choose a rating from 1 to 5.", "error")
+            return redirect(url_for("tutors"))
+        if rating not in range(1, 6):
+            flash("Choose a rating from 1 to 5.", "error")
+            return redirect(url_for("tutors"))
+        comment = request.form.get("comment", "").strip()[:1000]
+        db.session.add(TutorReview(
+            tutor_id=booking.tutor_id,
+            reviewer_id=current_user.id,
+            booking_id=booking.id,
+            rating=rating,
+            comment=comment,
+        ))
+        db.session.flush()
+        tutor = booking.tutor
+        previous_count = tutor.review_count
+        tutor.review_count = previous_count + 1
+        tutor.rating = (
+            (float(tutor.rating) * previous_count) + rating
+        ) / tutor.review_count
+        db.session.commit()
+        flash("Your verified completed-session review was submitted.", "success")
+        return redirect(url_for("tutors"))
 
     @app.route("/practice", methods=["GET", "POST"])
     def free_practice():
@@ -2852,6 +3119,69 @@ def create_app(test_config=None):
     def tutor_profile():
         profile = Tutor.query.filter_by(user_id=current_user.id).first_or_404()
         if request.method == "POST":
+            action = request.form.get("action", "update_profile")
+            if action == "upload_documents":
+                cv_file = request.files.get("cv_file")
+                certificate_file = request.files.get("certificate_file")
+                if not (
+                    cv_file and cv_file.filename
+                    and certificate_file and certificate_file.filename
+                ):
+                    flash("Upload both your CV and academic/TSC credential document.", "error")
+                    return redirect(url_for("tutor_profile"))
+                old_cv_key = profile.cv_object_key
+                old_certificate_key = profile.certificate_object_key
+                new_cv_key = None
+                new_certificate_key = None
+                try:
+                    new_cv_key = save_tutor_document(cv_file)
+                    new_certificate_key = save_tutor_document(certificate_file)
+                    profile.cv_object_key = new_cv_key
+                    profile.certificate_object_key = new_certificate_key
+                    profile.verified = False
+                    profile.cv_screened = False
+                    profile.tsc_academic_verified = False
+                    db.session.commit()
+                except ValueError as exc:
+                    if new_cv_key:
+                        delete_tutor_document(new_cv_key)
+                    if new_certificate_key:
+                        delete_tutor_document(new_certificate_key)
+                    flash(str(exc), "error")
+                    return redirect(url_for("tutor_profile"))
+                except SQLAlchemyError:
+                    db.session.rollback()
+                    if new_cv_key:
+                        delete_tutor_document(new_cv_key)
+                    if new_certificate_key:
+                        delete_tutor_document(new_certificate_key)
+                    raise
+                if old_cv_key:
+                    delete_tutor_document(old_cv_key)
+                if old_certificate_key:
+                    delete_tutor_document(old_certificate_key)
+                flash("Your CV and credential documents were uploaded.", "success")
+                return redirect(url_for("tutor_profile"))
+
+            if action == "submit_fee":
+                reference = request.form.get("commitment_fee_reference", "").strip()
+                try:
+                    amount = Decimal(
+                        request.form.get("commitment_fee_amount", "")
+                    )
+                    if not reference or not amount.is_finite() or amount <= 0:
+                        raise InvalidOperation
+                except (InvalidOperation, ValueError):
+                    flash("Enter a valid commitment fee reference and positive amount.", "error")
+                    return redirect(url_for("tutor_profile"))
+                profile.commitment_fee_reference = reference[:120]
+                profile.commitment_fee_amount = amount
+                profile.commitment_fee_status = "pending"
+                profile.fee_verified = False
+                db.session.commit()
+                flash("Your commitment fee is pending administrator approval.", "success")
+                return redirect(url_for("tutor_profile"))
+
             curriculum = request.form.get("curriculum", "")
             if curriculum not in {"Cambridge International", "Kenya CBC", "Both"}:
                 flash("Choose the curriculum you teach.", "error")
@@ -2888,13 +3218,24 @@ def create_app(test_config=None):
                 if parsed_link.scheme != "https" or parsed_link.hostname not in allowed_hosts:
                     flash("Enter a valid secure Google Meet or Zoom classroom URL.", "error")
                     return redirect(url_for("tutor_profile"))
+            tsc_number = request.form.get("tsc_number", "").strip()[:80] or None
             credentials_changed = (
                 profile.tsc_credentials != request.form.get("tsc_credentials", "").strip()
                 or profile.cambridge_credentials != request.form.get("cambridge_credentials", "").strip()
+                or profile.tsc_number != tsc_number
             )
+            try:
+                intro_video_url = normalize_intro_video_url(
+                    request.form.get("intro_video_url", "")
+                ) if request.form.get("intro_video_url", "").strip() else None
+            except ValueError as exc:
+                flash(str(exc), "error")
+                return redirect(url_for("tutor_profile"))
             profile.bio = request.form.get("bio", "").strip()[:2000]
             profile.tsc_credentials = request.form.get("tsc_credentials", "").strip()[:255]
             profile.cambridge_credentials = request.form.get("cambridge_credentials", "").strip()[:255]
+            profile.tsc_number = tsc_number
+            profile.intro_video_url = intro_video_url
             profile.curriculum = curriculum
             profile.subjects = subjects
             profile.hourly_rate_usd = rate_usd
@@ -2910,6 +3251,7 @@ def create_app(test_config=None):
             profile.is_available = request.form.get("is_available") == "on"
             if credentials_changed:
                 profile.verified = False
+                profile.tsc_academic_verified = False
             db.session.commit()
             flash(
                 "Your credentials changed and your profile needs admin re-verification."
@@ -2917,7 +3259,24 @@ def create_app(test_config=None):
                 "success",
             )
             return redirect(url_for("tutor_profile"))
-        return render_template("tutor_profile.html", tutor=profile)
+        material_count = ResourceItem.query.filter_by(
+            author_id=current_user.id, is_published=True
+        ).count()
+        checklist = {
+            "documents": bool(
+                profile.cv_object_key and profile.certificate_object_key
+            ),
+            "fee": profile.commitment_fee_status in {"pending", "paid"},
+            "sample": material_count > 0,
+        }
+        return render_template(
+            "tutor_profile.html",
+            tutor=profile,
+            checklist=checklist,
+            checklist_complete=sum(checklist.values()),
+            intasend_payment_link=current_app.config["INTASEND_PAYMENT_LINK"],
+            paypal_me_url=current_app.config["PAYPAL_ME_URL"],
+        )
 
     @app.post("/content/course/<int:course_id>/lessons")
     @roles_required("admin", "tutor")
@@ -2997,14 +3356,63 @@ def create_app(test_config=None):
         tutor = db.session.get(Tutor, tutor_id)
         if tutor is None:
             abort(404)
-        if not (tutor.tsc_credentials or tutor.cambridge_credentials):
+        if not (
+            tutor.tsc_credentials
+            or tutor.cambridge_credentials
+            or tutor.cv_object_key
+            or tutor.certificate_object_key
+        ):
             flash("Add and review teaching credentials before verifying this tutor.", "error")
             return redirect(url_for("admin_tutors"))
-        tutor.verified = True
+        tutor.verified = request.form.get("is_verified", "on") == "on"
+        tutor.cv_screened = request.form.get("cv_screened") == "on"
+        tutor.tsc_academic_verified = (
+            request.form.get("tsc_academic_verified") == "on"
+        )
+        tutor.fee_verified = request.form.get("fee_verified") == "on"
+        if tutor.fee_verified:
+            tutor.commitment_fee_status = "paid"
         tutor.verification_notes = request.form.get("verification_notes", "").strip()[:1000]
         db.session.commit()
-        flash(f"{tutor.full_name}'s tutor profile is verified.", "success")
+        flash(
+            f"{tutor.full_name}'s tutor verification was updated.",
+            "success",
+        )
         return redirect(url_for("admin_tutors"))
+
+    @app.post("/admin/tutors/<int:tutor_id>/approve-fee")
+    @roles_required("admin")
+    def approve_tutor_fee(tutor_id):
+        tutor = db.session.get(Tutor, tutor_id)
+        if tutor is None:
+            abort(404)
+        if not tutor.commitment_fee_reference:
+            flash("A commitment fee reference is required before approval.", "error")
+            return redirect(url_for("admin_tutors"))
+        tutor.commitment_fee_status = "paid"
+        tutor.fee_verified = True
+        db.session.commit()
+        flash(f"{tutor.full_name}'s commitment fee is approved.", "success")
+        return redirect(url_for("admin_tutors"))
+
+    @app.get("/admin/tutors/<int:tutor_id>/documents/<document_type>")
+    @roles_required("admin")
+    def download_tutor_document(tutor_id, document_type):
+        tutor = db.session.get(Tutor, tutor_id)
+        if tutor is None:
+            abort(404)
+        if document_type == "cv":
+            file_path = tutor.cv_object_key
+            filename = f"{secure_filename(tutor.full_name) or 'tutor'}-cv"
+        elif document_type == "certificate":
+            file_path = tutor.certificate_object_key
+            filename = f"{secure_filename(tutor.full_name) or 'tutor'}-certificate"
+        else:
+            abort(404)
+        if not file_path:
+            abort(404)
+        filename += os.path.splitext(file_path)[1]
+        return serve_tutor_document(file_path, filename)
 
     def new_student_link_code():
         code = secrets.token_urlsafe(24)
@@ -3140,12 +3548,16 @@ def create_app(test_config=None):
                     return redirect(url_for("parent_report"))
                 if user.role == "school_admin":
                     return redirect(url_for("school_admin"))
+                if user.role == "school_teacher":
+                    return redirect(url_for("school_admin"))
                 if user.role == "tutor":
                     return redirect(url_for("tutor_studio") if Tutor.query.filter_by(
                         user_id=user.id, verified=True
                     ).first() else url_for("tutor_profile"))
                 if user.role == "admin":
                     return redirect(url_for("admin_courses"))
+                if user.role == "system_admin":
+                    return redirect(url_for("admin_dashboard"))
                 next_url = request.args.get("next", "")
                 if next_url.startswith("/") and not next_url.startswith("//"):
                     return redirect(next_url)
@@ -3664,9 +4076,13 @@ def create_app(test_config=None):
         db.create_all()
         inspector = sqlalchemy_inspect(db.engine)
         binary_type = "BYTEA" if db.engine.dialect.name == "postgresql" else "BLOB"
+        boolean_default = "FALSE" if db.engine.dialect.name == "postgresql" else "0"
         additions = {
             "users": {
                 "study_streak_days": "INTEGER NOT NULL DEFAULT 0",
+                "curriculum": "VARCHAR(40)",
+                "grade_level": "VARCHAR(80)",
+                "exam_centre_access": "BOOLEAN NOT NULL DEFAULT FALSE",
                 "student_link_code": "VARCHAR(64)",
                 "school_id": "INTEGER REFERENCES schools(id)",
                 "class_stream": "VARCHAR(100)",
@@ -3692,6 +4108,18 @@ def create_app(test_config=None):
                 "payout_account": "VARCHAR(160)",
                 "group_rate_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
                 "group_rate_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "cv_object_key": "VARCHAR(500)",
+                "certificate_object_key": "VARCHAR(500)",
+                "commitment_fee_status": "VARCHAR(20) NOT NULL DEFAULT 'unpaid'",
+                "commitment_fee_reference": "VARCHAR(120)",
+                "commitment_fee_amount": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "tsc_number": "VARCHAR(80)",
+                "intro_video_url": "VARCHAR(500)",
+                "cv_screened": f"BOOLEAN NOT NULL DEFAULT {boolean_default}",
+                "tsc_academic_verified": (
+                    f"BOOLEAN NOT NULL DEFAULT {boolean_default}"
+                ),
+                "fee_verified": f"BOOLEAN NOT NULL DEFAULT {boolean_default}",
             },
             "schools": {
                 "subscription_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
@@ -5020,6 +5448,10 @@ def seed_curriculum_data():
                 availability_summary=tutor_spec["availability"],
                 meeting_platform="Jitsi",
                 is_available=True,
+                commitment_fee_status="paid",
+                cv_screened=True,
+                tsc_academic_verified=True,
+                fee_verified=True,
             )
             db.session.add(tutor)
         else:
@@ -5029,6 +5461,11 @@ def seed_curriculum_data():
             )
             tutor.rating = tutor.rating or tutor_spec["rating"]
             tutor.review_count = tutor.review_count or tutor_spec["reviews"]
+            if tutor.verified:
+                tutor.cv_screened = True
+                tutor.tsc_academic_verified = True
+                tutor.fee_verified = True
+                tutor.commitment_fee_status = "paid"
             tutor.group_rate_usd = tutor.group_rate_usd or tutor_spec["group_usd"]
             tutor.group_rate_kes = tutor.group_rate_kes or tutor_spec["group_kes"]
             tutor.availability_summary = (

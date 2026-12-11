@@ -1,0 +1,126 @@
+{
+  "mock_auth": {
+    "enabled": true,
+    "mode": "database",
+    "password_hashing": "werkzeug"
+  },
+  "roles": {
+    "LEARNER": {
+      "app_role": "student",
+      "redirect": "/dashboard"
+    },
+    "PARENT": {
+      "app_role": "parent",
+      "redirect": "/parent"
+    },
+    "TUTOR": {
+      "app_role": "tutor",
+      "redirect": "/tutor/studio"
+    },
+    "SCHOOL_ADMIN": {
+      "app_role": "school_admin",
+      "redirect": "/school-admin"
+    },
+    "SCHOOL_TEACHER": {
+      "app_role": "school_teacher",
+      "redirect": "/school-admin"
+    },
+    "SYSTEM_ADMIN": {
+      "app_role": "system_admin",
+      "redirect": "/admin"
+    }
+  },
+  "users": [
+    {
+      "full_name": "Baraka Mwangi",
+      "email": "baraka.cbc@demo-edu.co.ke",
+      "password": "Learn@2026!",
+      "role": "LEARNER",
+      "curriculum": "KENYA_CBC",
+      "grade_level": "Grade 8",
+      "exam_centre_access": false,
+      "linked_parent": "grace.parent@demo-edu.co.ke",
+      "subscription": {
+        "plan_key": "standard",
+        "plan_name": "Standard",
+        "amount_usd": "12",
+        "amount_kes": "1500",
+        "status": "active"
+      }
+    },
+    {
+      "full_name": "Maya Patel",
+      "email": "maya.igcse@demo-edu.co.ke",
+      "password": "Learn@2026!",
+      "role": "LEARNER",
+      "curriculum": "CAMBRIDGE_IGCSE",
+      "grade_level": "Year 10",
+      "exam_centre_access": true,
+      "subscription": {
+        "plan_key": "diaspora",
+        "plan_name": "Diaspora 1-on-1 Tuition",
+        "amount_usd": "49",
+        "amount_kes": "6200",
+        "status": "active"
+      }
+    },
+    {
+      "full_name": "Grace Mwangi",
+      "email": "grace.parent@demo-edu.co.ke",
+      "password": "Parent@2026!",
+      "role": "PARENT",
+      "manages_billing_for": "baraka.cbc@demo-edu.co.ke",
+      "billing_profile": {
+        "method": "M-Pesa",
+        "transaction_code": "MPESA-PARENT-2026"
+      }
+    },
+    {
+      "full_name": "Mr. Kelvin Njoroge",
+      "email": "kelvin.tutor@demo-edu.co.ke",
+      "password": "Tutor@2026!",
+      "role": "TUTOR",
+      "access": [
+        "TUTOR_CREATOR_STUDIO",
+        "LIVE_SESSIONS",
+        "EXAM_CENTRE_AUTHOR"
+      ],
+      "tutor_profile": {
+        "curriculum": "Both",
+        "subjects": ["Mathematics", "English", "Physics"],
+        "hourly_rate_usd": "25",
+        "hourly_rate_kes": "3200",
+        "verified": true
+      }
+    },
+    {
+      "full_name": "Principal Esther Chebet",
+      "email": "admin@nyandarua-academy.ac.ke",
+      "password": "School@2026!",
+      "role": "SCHOOL_ADMIN",
+      "school": "Nyandarua Academy",
+      "active_seats": 250,
+      "billing_profile": {
+        "method": "Card",
+        "checkout_url": "https://payments.example.test/mock-card"
+      }
+    },
+    {
+      "full_name": "Samuel Otieno",
+      "email": "s.otieno@nyandarua-academy.ac.ke",
+      "password": "Teach@2026!",
+      "role": "SCHOOL_TEACHER",
+      "school": "Nyandarua Academy"
+    },
+    {
+      "full_name": "Wanjiku Kamau",
+      "email": "sysadmin@demo-edu.co.ke",
+      "password": "Root@2026!",
+      "role": "SYSTEM_ADMIN",
+      "access": [
+        "SYSTEM_ADMIN_DASHBOARD",
+        "SUBSCRIPTIONS_BILLING"
+      ]
+    }
+  ]
+}

@@ -27,6 +27,11 @@
     <span>Manage your subjects, time zone, availability and tuition rates from your tutor profile.</span>
   </section>
 
+  <section class="studio-profile-note tutor-verification-checklist">
+    <strong>Verification checklist</strong>
+    <span>1. Documents: {{ 'Complete' if checklist.documents else 'Upload in Tutor Profile' }} · 2. Fee: {{ 'Complete' if checklist.fee else 'Submit in Tutor Profile' }} · 3. Sample: {{ 'Complete' if checklist.sample else 'Publish below' }}</span>
+  </section>
+
   <section class="studio-ledger-card" id="earnings-ledger">
     <div class="materials-heading"><div><span class="portal-eyebrow">CONTENT &amp; TUITION EARNINGS LEDGER</span><h2>Your educator earnings</h2></div><span>Royalties: ${{ content_royalty_usd }} USD / KES {{ content_royalty_kes }} per learner completion</span></div>
     <div class="studio-metrics">
