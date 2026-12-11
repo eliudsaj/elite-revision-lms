@@ -187,6 +187,7 @@ def seed_edtech_demo_data(config=None):
     tutor.hourly_rate_usd = Decimal("25")
     tutor.hourly_rate_kes = Decimal("3200")
     tutor.verified = True
+    tutor.verification_status = "verified"
     tutor.cv_screened = True
     tutor.tsc_academic_verified = True
     tutor.fee_verified = True

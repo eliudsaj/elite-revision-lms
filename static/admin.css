@@ -1,0 +1,34 @@
+.admin-shell{max-width:1280px;margin:0 auto;padding:24px}
+.admin-navigation{display:flex;gap:8px;overflow-x:auto;padding:10px;border:1px solid #dfe5ec;border-radius:14px;background:#fff;margin-bottom:18px}
+.admin-navigation a{padding:10px 13px;border-radius:10px;text-decoration:none;color:#42526d;font-weight:700;white-space:nowrap}
+.admin-navigation a.active{background:#0d244b;color:#fff}
+.admin-navigation span{display:inline-grid;place-items:center;min-width:20px;height:20px;margin-left:6px;border-radius:20px;background:#e4b85c;color:#17243a;font-size:.75rem}
+.admin-content{min-width:0}
+.admin-page{padding:0}
+.admin-filter-form{display:grid;grid-template-columns:repeat(4,minmax(160px,1fr)) auto;gap:12px;margin-bottom:18px}
+.table-scroll{overflow-x:auto;border:1px solid #dfe5ec;border-radius:14px;background:#fff}
+.admin-table{width:100%;border-collapse:collapse;min-width:820px}
+.admin-table th,.admin-table td{padding:12px;text-align:left;border-bottom:1px solid #edf0f4}
+.admin-table th{background:#f8f9fb;color:#42526d;font-size:.82rem;text-transform:uppercase}
+.admin-action-group{display:flex;gap:8px;flex-wrap:wrap}
+.admin-user-dialog,.admin-confirm-dialog{width:min(680px,calc(100% - 24px));border:0;border-radius:18px;padding:24px;box-shadow:0 20px 70px rgba(16,29,54,.25)}
+.admin-user-dialog::backdrop,.admin-confirm-dialog::backdrop{background:rgba(16,29,54,.55)}
+.admin-user-form{display:grid;gap:12px}
+.admin-modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+.button-danger{background:#a62c2c;color:#fff;border:1px solid #a62c2c}
+.pagination{display:flex;gap:8px;margin:18px 0}
+.pagination a{padding:8px 12px;border:1px solid #dfe5ec;border-radius:8px;text-decoration:none;color:#42526d}
+.pagination a.active{background:#0d244b;color:#fff}
+.admin-content details{margin:10px 0}
+.admin-content summary{cursor:pointer;font-weight:700}
+.admin-content .admin-action-group form{margin:0}
+@media(max-width:767px){
+  .admin-shell{padding:12px}
+  .admin-navigation{position:sticky;top:8px;z-index:5}
+  .admin-filter-form{grid-template-columns:1fr}
+  .admin-content .builder-heading{align-items:flex-start;flex-direction:column}
+  .admin-content .builder-fields,.admin-content .credentials-grid{grid-template-columns:1fr}
+  .admin-action-group{flex-direction:column;align-items:stretch}
+  .admin-action-group .button{width:100%}
+  .admin-user-dialog,.admin-confirm-dialog{padding:18px}
+}

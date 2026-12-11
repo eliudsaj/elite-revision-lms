@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+<section class="admin-shell">
+  {% include "admin_nav.html" %}
+  <div class="admin-content">{% block admin_content %}{% endblock %}</div>
+</section>
+{% include "admin_modal.html" %}
+{% endblock %}

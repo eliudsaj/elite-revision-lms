@@ -1053,12 +1053,13 @@ def test_tutor_review_requires_completed_verified_booking(client):
         booking = db.session.get(TuitionBooking, booking_id)
         booking.tutor.verified = True
         db.session.commit()
+    db.session.expire_all()
     submitted = client.post(
         "/tutors/reviews",
         data={"booking_id": str(booking_id), "rating": "5", "comment": "Helpful"},
         follow_redirects=True,
     )
-    assert submitted.status_code == 200
+    assert submitted.status_code == 200, submitted.data
     with client.application.app_context():
         review = TutorReview.query.filter_by(booking_id=booking_id).one()
         assert review.rating == 5
@@ -1206,6 +1207,270 @@ def test_admin_can_create_course_lesson_question_and_pdf(client):
     )
     assert response.status_code == 200
     assert b"100%" in response.data
+
+
+def test_system_admin_user_course_and_payment_crud(client):
+    with client.application.app_context():
+        system_admin = User(
+            full_name="System Admin",
+            email="system.admin@example.test",
+            role="system_admin",
+            is_active=True,
+        )
+        system_admin.set_password("Root@2026!")
+        db.session.add(system_admin)
+        db.session.commit()
+        system_admin_id = system_admin.id
+
+    login(client, "system.admin@example.test", "Root@2026!")
+    create_user = client.post(
+        "/admin/users",
+        data={
+            "action": "create",
+            "full_name": "CRUD Learner",
+            "email": "crud.learner@example.test",
+            "role": "student",
+            "curriculum": "KENYA_CBC",
+            "grade_level": "Grade 8",
+            "exam_centre_access": "on",
+            "is_active": "on",
+            "password": "Learn@2026!",
+        },
+        follow_redirects=True,
+    )
+    assert create_user.status_code == 200
+    with client.application.app_context():
+        learner = User.query.filter_by(email="crud.learner@example.test").one()
+        learner_id = learner.id
+        assert learner.check_password("Learn@2026!")
+        assert learner.exam_centre_access
+
+    edit_user = client.post(
+        "/admin/users",
+        data={
+            "action": "edit",
+            "user_id": str(learner_id),
+            "full_name": "CRUD Learner Updated",
+            "email": "crud.learner@example.test",
+            "role": "student",
+            "curriculum": "CAMBRIDGE_IGCSE",
+            "grade_level": "Year 10",
+            "exam_centre_access": "on",
+            "is_active": "on",
+            "password": "",
+        },
+        follow_redirects=True,
+    )
+    assert edit_user.status_code == 200
+    with client.application.app_context():
+        learner = db.session.get(User, learner_id)
+        assert learner.full_name == "CRUD Learner Updated"
+        assert learner.curriculum == "CAMBRIDGE_IGCSE"
+        assert learner.grade_level == "Year 10"
+
+    suspend = client.post(
+        "/admin/users",
+        data={
+            "action": "edit",
+            "user_id": str(learner_id),
+            "full_name": "CRUD Learner Updated",
+            "email": "crud.learner@example.test",
+            "role": "student",
+            "curriculum": "CAMBRIDGE_IGCSE",
+            "grade_level": "Year 10",
+            "password": "",
+        },
+        follow_redirects=True,
+    )
+    assert suspend.status_code == 200
+    with client.application.app_context():
+        assert not db.session.get(User, learner_id).is_active
+
+    self_delete = client.post(
+        f"/admin/users/{system_admin_id}/delete",
+        follow_redirects=True,
+    )
+    assert self_delete.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(User, system_admin_id) is not None
+
+    delete_user = client.post(
+        f"/admin/users/{learner_id}/delete",
+        follow_redirects=True,
+    )
+    assert delete_user.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(User, learner_id) is None
+
+    course_create = client.post(
+        "/admin/courses",
+        data={
+            "title": "CRUD Cambridge Mathematics",
+            "slug": "crud-cambridge-mathematics",
+            "curriculum": "Cambridge International",
+            "level": "Year 10",
+            "academic_band": "IGCSE (Grades 10–11)",
+            "subject": "Mathematics",
+            "summary": "A CRUD test course.",
+            "price_usd": "10",
+            "price_kes": "1200",
+            "exam_mode": "on",
+            "is_published": "on",
+        },
+        follow_redirects=True,
+    )
+    assert course_create.status_code == 200
+    with client.application.app_context():
+        course = Course.query.filter_by(
+            slug="crud-cambridge-mathematics"
+        ).one()
+        course_id = course.id
+        assert course.exam_mode and course.is_published
+
+    course_edit = client.post(
+        f"/admin/courses/{course_id}/edit",
+        data={
+            "title": "Updated CRUD Cambridge Mathematics",
+            "slug": "crud-cambridge-mathematics",
+            "curriculum": "Cambridge International",
+            "level": "Year 11",
+            "academic_band": "IGCSE (Grades 10–11)",
+            "subject": "Mathematics",
+            "summary": "Updated summary.",
+            "price_usd": "12",
+            "price_kes": "1500",
+            "exam_mode": "on",
+        },
+        follow_redirects=True,
+    )
+    assert course_edit.status_code == 200
+    with client.application.app_context():
+        course = db.session.get(Course, course_id)
+        assert course.title == "Updated CRUD Cambridge Mathematics"
+        assert course.level == "Year 11"
+        assert not course.is_published
+
+    publish = client.post(
+        f"/admin/courses/{course_id}/publish",
+        follow_redirects=True,
+    )
+    assert publish.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(Course, course_id).is_published
+
+    lesson_create = client.post(
+        f"/content/course/{course_id}/lessons",
+        data={
+            "title": "CRUD Lesson",
+            "objectives": "Understand algebra",
+            "notes_html": "<p>Lesson notes</p>",
+            "examples_html": "<p>Worked example</p>",
+        },
+        follow_redirects=True,
+    )
+    assert lesson_create.status_code == 200
+    with client.application.app_context():
+        lesson = Lesson.query.filter_by(
+            course_id=course_id, title="CRUD Lesson"
+        ).one()
+        lesson_id = lesson.id
+
+    lesson_edit = client.post(
+        f"/content/lesson/{lesson_id}/edit",
+        data={
+            "title": "Updated CRUD Lesson",
+            "objectives": "Solve equations",
+            "notes_html": "<p>Updated notes</p>",
+            "examples_html": "<p>Updated example</p>",
+            "video_url": "https://www.youtube.com/watch?v=abc123",
+            "pdf_url": "",
+        },
+        follow_redirects=True,
+    )
+    assert lesson_edit.status_code == 200
+    with client.application.app_context():
+        lesson = db.session.get(Lesson, lesson_id)
+        assert lesson.title == "Updated CRUD Lesson"
+        assert lesson.video_url == "https://www.youtube.com/watch?v=abc123"
+
+    lesson_delete = client.post(
+        f"/content/lesson/{lesson_id}/delete",
+        follow_redirects=True,
+    )
+    assert lesson_delete.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(Lesson, lesson_id) is None
+
+    course_delete = client.post(
+        f"/admin/courses/{course_id}/delete",
+        follow_redirects=True,
+    )
+    assert course_delete.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(Course, course_id) is None
+
+    with client.application.app_context():
+        student_id = User.query.filter_by(
+            email="student@eliterevision.test"
+        ).one().id
+    manual_payment = client.post(
+        "/admin/payments/manual",
+        data={
+            "target_type": "learner",
+            "target_id": str(student_id),
+            "plan_key": "standard",
+            "payment_method": "M-Pesa",
+            "currency": "KES",
+            "amount": "1500",
+            "transaction_code": "CRUD-MPESA-001",
+            "status": "pending",
+            "admin_notes": "Manual offline payment",
+        },
+        follow_redirects=True,
+    )
+    assert manual_payment.status_code == 200
+    with client.application.app_context():
+        payment = PaymentSubmission.query.filter_by(
+            transaction_code="CRUD-MPESA-001"
+        ).one()
+        payment_id = payment.id
+        assert payment.status == "pending"
+
+    approve = client.post(
+        f"/admin/payments/{payment_id}/approve",
+        follow_redirects=True,
+    )
+    assert approve.status_code == 200
+    with client.application.app_context():
+        payment = db.session.get(PaymentSubmission, payment_id)
+        subscription = Subscription.query.filter_by(
+            student_id=payment.student_id
+        ).one()
+        assert payment.status == "approved"
+        assert subscription.status == "active"
+        assert subscription.plan_key == "standard"
+
+
+def test_non_admin_roles_cannot_access_admin_crud(client):
+    with client.application.app_context():
+        school_teacher = User(
+            full_name="School Teacher",
+            email="school.teacher@example.test",
+            role="school_teacher",
+            is_active=True,
+        )
+        school_teacher.set_password("Teach@2026!")
+        db.session.add(school_teacher)
+        db.session.commit()
+    for email, password in (
+        ("student@eliterevision.test", "Learn123!"),
+        ("tutor@eliterevision.test", "Learn123!"),
+        ("school.teacher@example.test", "Teach@2026!"),
+    ):
+        login(client, email, password)
+        assert client.get("/admin/users").status_code == 403
+        assert client.post("/admin/users", data={"action": "create"}).status_code == 403
+        client.post("/logout")
 
 
 def test_mpesa_submission_requires_admin_approval_to_activate_plan(client):

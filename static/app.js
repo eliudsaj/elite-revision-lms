@@ -1,4 +1,83 @@
 document.addEventListener("DOMContentLoaded", () => {
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+  if (csrfToken) {
+    document.querySelectorAll('form[method="post"]').forEach((form) => {
+      if (!form.querySelector('input[name="_csrf_token"]')) {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "_csrf_token";
+        input.value = csrfToken;
+        form.append(input);
+      }
+    });
+  }
+
+  const confirmDialog = document.querySelector("#admin-confirm-dialog");
+  if (confirmDialog) {
+    const confirmForm = confirmDialog.querySelector("#admin-confirm-form");
+    const confirmMessage = confirmDialog.querySelector("#admin-confirm-message");
+    document.querySelectorAll("[data-admin-confirm]").forEach((button) => {
+      button.addEventListener("click", () => {
+        confirmForm.action = button.dataset.confirmAction;
+        confirmMessage.textContent = button.dataset.confirmMessage || "Confirm this action?";
+        confirmDialog.showModal();
+      });
+    });
+    confirmDialog.querySelector("[data-admin-modal-close]")?.addEventListener(
+      "click",
+      () => confirmDialog.close()
+    );
+  }
+
+  const createUserDialog = document.querySelector("#admin-create-user-dialog");
+  document.querySelector("[data-admin-open-user-create]")?.addEventListener(
+    "click",
+    () => createUserDialog?.showModal()
+  );
+  const editUserDialog = document.querySelector("#admin-edit-user-dialog");
+  document.querySelectorAll("[data-admin-open-user-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelector("#edit-user-id").value = button.dataset.userId;
+      document.querySelector("#edit-user-name").value = button.dataset.name;
+      document.querySelector("#edit-user-email").value = button.dataset.email;
+      document.querySelector("#edit-user-role").value = button.dataset.role;
+      document.querySelector("#edit-user-curriculum").value =
+        button.dataset.curriculum;
+      document.querySelector("#edit-user-grade").value = button.dataset.grade;
+      document.querySelector("#edit-user-exam").checked =
+        button.dataset.exam === "true";
+      document.querySelector("#edit-user-active").checked =
+        button.dataset.active === "true";
+      editUserDialog?.showModal();
+    });
+  });
+
+  const editCourseDialog = document.querySelector("#admin-edit-course-dialog");
+  document.querySelectorAll("[data-admin-open-course-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const form = document.querySelector("#admin-edit-course-form");
+      form.action = `/admin/courses/${button.dataset.courseId}/edit`;
+      document.querySelector("#edit-course-title-field").value =
+        button.dataset.title;
+      document.querySelector("#edit-course-slug").value = button.dataset.slug;
+      document.querySelector("#edit-course-curriculum").value =
+        button.dataset.curriculum;
+      document.querySelector("#edit-course-level").value = button.dataset.level;
+      document.querySelector("#edit-course-band").value = button.dataset.band;
+      document.querySelector("#edit-course-subject").value =
+        button.dataset.subject;
+      document.querySelector("#edit-course-summary").value =
+        button.dataset.summary;
+      document.querySelector("#edit-course-usd").value = button.dataset.usd;
+      document.querySelector("#edit-course-kes").value = button.dataset.kes;
+      document.querySelector("#edit-course-exam").checked =
+        button.dataset.exam === "true";
+      document.querySelector("#edit-course-published").checked =
+        button.dataset.published === "true";
+      editCourseDialog?.showModal();
+    });
+  });
+
   document.querySelectorAll(".visual-image").forEach((image) => {
     const showFallback = () => {
       image.hidden = true;

@@ -1,0 +1,106 @@
+{% extends "admin_base.html" %}
+{% block title %}Course administration{% endblock %}
+{% block admin_content %}
+<section class="builder-page admin-page">
+  <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">ADMINISTRATION</span><h1>Courses, lessons &amp; timed exams</h1><p>Create and maintain curriculum content with safe archive/delete controls.</p></div></div>
+  <section class="panel course-create-panel">
+    <h2>Create course</h2>
+    <form method="post" action="{{ url_for('admin_courses') }}" class="builder-course-form">
+      <div class="builder-fields">
+        <label>Course title<input name="title" maxlength="160" required></label>
+        <label>Slug / code<input name="slug" maxlength="160" placeholder="grade-8-mathematics"></label>
+        <label>Curriculum<select name="curriculum" required><option>Cambridge International</option><option>Kenya CBC</option></select></label>
+        <label>Grade / stage<input name="level" required></label>
+        <label>Academic band<input name="academic_band"></label>
+        <label>Subject<input name="subject" required></label>
+        <label>Summary<textarea name="summary" rows="3"></textarea></label>
+        <label>Price USD<input name="price_usd" type="number" min="0" step="0.01" value="0"></label>
+        <label>Price KES<input name="price_kes" type="number" min="0" step="1" value="0"></label>
+      </div>
+      <label class="check-row"><input type="checkbox" name="exam_mode"> Timed exam mode</label>
+      <label class="check-row"><input type="checkbox" name="is_published"> Publish immediately</label>
+      <button class="button button-green">Create course</button>
+    </form>
+  </section>
+
+  <div class="builder-course-list">
+    {% for course in courses %}
+    <article class="builder-course panel">
+      <div class="builder-course-title"><div><span class="course-level">{{ course.curriculum }} · {{ course.academic_band or course.level }} · {{ course.level }}</span><h2>{{ course.title }}</h2><p>{{ course.subject }} · {{ course.slug or 'No code' }} · {{ 'Timed exam' if course.exam_mode else 'Standard course' }}</p></div><div class="publish-state {{ 'is-published' if course.is_published else '' }}">{{ 'Archived' if course.is_archived else ('Published' if course.is_published else 'Draft') }}</div></div>
+      <div class="admin-action-group">
+        <button type="button" class="button button-outline button-small" data-admin-open-course-edit data-course-id="{{ course.id }}" data-title="{{ course.title }}" data-slug="{{ course.slug or '' }}" data-curriculum="{{ course.curriculum }}" data-level="{{ course.level }}" data-band="{{ course.academic_band or '' }}" data-subject="{{ course.subject }}" data-summary="{{ course.summary }}" data-usd="{{ course.price_usd }}" data-kes="{{ course.price_kes }}" data-exam="{{ 'true' if course.exam_mode else 'false' }}" data-published="{{ 'true' if course.is_published else 'false' }}">Edit course</button>
+        <form method="post" action="{{ url_for('publish_course', course_id=course.id) }}"><button class="button button-outline button-small">{{ 'Unpublish' if course.is_published else 'Publish' }}</button></form>
+        <button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_admin_course', course_id=course.id) }}" data-confirm-message="Delete or archive {{ course.title }}? Courses with learner progress are archived.">Delete / archive</button>
+      </div>
+
+      <form method="post" action="{{ url_for('create_lesson', course_id=course.id) }}" enctype="multipart/form-data" class="lesson-create-form">
+        <h3>Add lesson</h3><div class="builder-fields">
+          <label>Lesson title<input name="title" required maxlength="160"></label>
+          <label>Objectives<textarea name="objectives" rows="3"></textarea></label>
+          <label>Study notes<textarea name="notes_html" rows="4"></textarea></label>
+          <label>Worked examples<textarea name="examples_html" rows="3"></textarea></label>
+          <label>PDF revision pack<input type="file" name="pdf_file" accept=".pdf,application/pdf"></label>
+        </div><button class="button button-green button-small">Save lesson</button>
+      </form>
+
+      <form method="post" action="{{ url_for('reorder_lessons', course_id=course.id) }}" class="lesson-reorder-form">
+        <label>Lesson order (comma-separated IDs)<input name="lesson_ids" value="{{ course.lessons|map(attribute='id')|join(',') }}" required></label><button class="button button-outline button-small">Save lesson order</button>
+      </form>
+
+      {% for lesson in course.lessons %}
+      <section class="builder-lesson">
+        <div><span class="eyebrow dark-eyebrow">LESSON {{ lesson.order_index }} · ID {{ lesson.id }}</span><h3>{{ lesson.title }}</h3><span class="muted-copy">{{ lesson.questions|length }} practice/exam questions{% if lesson.pdf_data or lesson.pdf_url %} · resource attached{% endif %}</span></div>
+        <details><summary>Edit lesson</summary><form method="post" action="{{ url_for('edit_lesson', lesson_id=lesson.id) }}" enctype="multipart/form-data" class="builder-fields">
+          <label>Title<input name="title" value="{{ lesson.title }}" maxlength="160" required></label>
+          <label>Objectives<textarea name="objectives" rows="3">{% for objective in lesson.objectives_json %}{{ objective }}&#10;{% endfor %}</textarea></label>
+          <label>Study notes<textarea name="notes_html" rows="4">{{ lesson.notes_html }}</textarea></label>
+          <label>Worked examples<textarea name="examples_html" rows="3">{{ lesson.examples_html }}</textarea></label>
+          <label>Video URL<input name="video_url" type="url" value="{{ lesson.video_url or '' }}"></label>
+          <label>PDF URL<input name="pdf_url" type="url" value="{{ lesson.pdf_url or '' }}"></label>
+          <label>Replace PDF<input name="pdf_file" type="file" accept=".pdf,application/pdf"></label>
+          <label class="check-row"><input type="checkbox" name="remove_pdf"> Remove attached PDF</label>
+          <button class="button button-outline button-small">Save lesson</button>
+        </form></details>
+        <button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_lesson', lesson_id=lesson.id) }}" data-confirm-message="Delete lesson {{ lesson.title }}?">Delete lesson</button>
+
+        {% for question in lesson.questions %}
+        <details class="question-editor"><summary>Question {{ loop.index }}: {{ question.question_text }}</summary><form method="post" action="{{ url_for('edit_question', question_id=question.id) }}" class="builder-fields">
+          <label>Question<input name="question_text" value="{{ question.question_text }}" required></label>
+          {% for option in ['a','b','c','d'] %}<label>Option {{ option|upper }}<input name="option_{{ option }}" value="{{ question['option_' ~ option] }}" required></label>{% endfor %}
+          <label>Correct option<select name="correct_option">{% for option in ['A','B','C','D'] %}<option {{ 'selected' if question.correct_option == option else '' }}>{{ option }}</option>{% endfor %}</select></label>
+          <label>Explanation<textarea name="explanation" rows="2">{{ question.explanation }}</textarea></label>
+          <button class="button button-outline button-small">Save question</button>
+        </form><button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_question', question_id=question.id) }}" data-confirm-message="Delete this question?">Delete question</button></details>
+        {% endfor %}
+        <form method="post" action="{{ url_for('create_question', lesson_id=lesson.id) }}" class="question-create-form">
+          <strong>Add practice / exam question</strong><label>Question<input name="question_text" required></label>
+          <div class="builder-fields option-fields">{% for option in ['a','b','c','d'] %}<label>Option {{ option|upper }}<input name="option_{{ option }}" required></label>{% endfor %}</div>
+          <label>Correct option<select name="correct_option">{% for option in ['A','B','C','D'] %}<option>{{ option }}</option>{% endfor %}</select></label><label>Explanation<textarea name="explanation" rows="2"></textarea></label>
+          <button class="button button-outline button-small">Add question</button>
+        </form>
+      </section>
+      {% else %}<p class="muted-copy">No lessons yet.</p>{% endfor %}
+    </article>
+    {% endfor %}
+  </div>
+</section>
+
+<dialog class="admin-user-dialog" id="admin-edit-course-dialog" aria-labelledby="edit-course-title">
+  <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+  <h2 id="edit-course-title">Edit course</h2>
+  <form method="post" id="admin-edit-course-form" class="admin-user-form">
+    <label>Title<input name="title" id="edit-course-title-field" required></label>
+    <label>Slug / code<input name="slug" id="edit-course-slug"></label>
+    <label>Curriculum<select name="curriculum" id="edit-course-curriculum"><option>Cambridge International</option><option>Kenya CBC</option></select></label>
+    <label>Grade / stage<input name="level" id="edit-course-level" required></label>
+    <label>Academic band<input name="academic_band" id="edit-course-band"></label>
+    <label>Subject<input name="subject" id="edit-course-subject" required></label>
+    <label>Summary<textarea name="summary" id="edit-course-summary" rows="3"></textarea></label>
+    <label>USD<input name="price_usd" id="edit-course-usd" type="number" min="0" step="0.01"></label>
+    <label>KES<input name="price_kes" id="edit-course-kes" type="number" min="0" step="1"></label>
+    <label class="check-row"><input type="checkbox" name="exam_mode" id="edit-course-exam"> Timed exam mode</label>
+    <label class="check-row"><input type="checkbox" name="is_published" id="edit-course-published"> Published</label>
+    <button class="button button-green">Save course</button>
+  </form>
+</dialog>
+{% endblock %}

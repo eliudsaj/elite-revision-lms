@@ -1,6 +1,41 @@
-{% extends "base.html" %}
-{% block title %}Payment approvals{% endblock %}
-{% block content %}
-<section class="builder-page"><div class="builder-heading"><div><span class="eyebrow dark-eyebrow">ADMINISTRATION</span><h1>Payment submissions</h1><p>Review M-Pesa references and activate a learner’s plan once payment is verified.</p></div><a class="button button-outline" href="{{ url_for('admin_courses') }}">Course builder</a></div>
-<div class="payment-review-list">{% for payment in payments %}<article class="panel payment-review-card"><div><span class="publish-state {{ 'is-published' if payment.status == 'approved' else '' }}">{{ payment.status|capitalize }}</span><h2>{{ payment.plan_name }}</h2><p>{{ payment.student.full_name }} · {{ payment.student.email }}</p><div class="credentials-grid"><div><small>Payment method</small><strong>{{ payment.payment_method|capitalize }}</strong></div><div><small>Amount</small><strong>${{ '%.2f'|format(payment.amount_usd) }} USD / KES {{ '%.0f'|format(payment.amount_kes) }}</strong></div><div><small>Reference</small><strong>{{ payment.transaction_code or 'External checkout' }}</strong></div><div><small>Submitted</small><strong>{{ payment.created_at.strftime('%b %d, %Y %H:%M UTC') }}</strong></div></div></div>{% if payment.status == 'pending' %}<form method="post" action="{{ url_for('approve_payment', payment_id=payment.id) }}"><button class="button button-green">Approve & activate plan</button></form>{% elif payment.reviewer %}<span class="muted-copy">Reviewed by {{ payment.reviewer.full_name }}</span>{% endif %}</article>{% else %}<div class="panel empty-state"><h3>No payment submissions to review.</h3></div>{% endfor %}</div></section>
+{% extends "admin_base.html" %}
+{% block title %}Payment administration{% endblock %}
+{% block admin_content %}
+<section class="builder-page admin-page">
+  <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">ADMINISTRATION</span><h1>Payments &amp; subscriptions</h1><p>Log offline payments, verify references and activate plans.</p></div></div>
+  <section class="panel">
+    <h2>Record manual payment</h2>
+    <form method="post" action="{{ url_for('manual_admin_payment') }}" class="builder-fields">
+      <label>Target type<select name="target_type" required><option value="learner">Learner</option><option value="parent">Parent</option><option value="school">School workspace</option></select></label>
+      <label>Target user / school ID<input name="target_id" type="number" required></label>
+      <label>Plan<select name="plan_key">{% for key, plan in plans.items() %}<option value="{{ key }}">{{ plan.name }}</option>{% endfor %}</select></label>
+      <label>School tier<select name="subscription_tier"><option>Campus Pro</option><option>Enterprise</option></select></label>
+      <label>Billing period<select name="billing_period"><option value="termly">Termly</option><option value="annual">Annual</option></select></label>
+      <label>Method<select name="payment_method" required><option>M-Pesa</option><option>IntaSend</option><option>Bank</option><option>PayPal</option></select></label>
+      <label>Currency<select name="currency" required><option>KES</option><option>USD</option></select></label>
+      <label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label>
+      <label>Transaction reference<input name="transaction_code" maxlength="30"></label>
+      <label>Status<select name="status"><option value="pending">Pending</option><option value="approved">Approved &amp; activate</option></select></label>
+      <label>Admin notes<textarea name="admin_notes" rows="2"></textarea></label>
+      <button class="button button-green">Log payment</button>
+    </form>
+  </section>
+  <div class="payment-review-list">
+    {% for payment in payments %}
+    <article class="panel payment-review-card">
+      <div><span class="publish-state {{ 'is-published' if payment.status == 'approved' else '' }}">{{ payment.status|capitalize }}</span><h2>{{ payment.plan_name }}</h2><p>{{ payment.student.full_name }} · {{ payment.student.email }}</p><div class="credentials-grid"><div><small>Method</small><strong>{{ payment.payment_method|capitalize }}</strong></div><div><small>Amount</small><strong>${{ '%.2f'|format(payment.amount_usd) }} USD / KES {{ '%.0f'|format(payment.amount_kes) }}</strong></div><div><small>Reference</small><strong>{{ payment.transaction_code or 'External checkout' }}</strong></div><div><small>Notes</small><strong>{{ payment.admin_notes or '—' }}</strong></div></div></div>
+      <details><summary>Edit payment</summary><form method="post" action="{{ url_for('edit_admin_payment', payment_id=payment.id) }}" class="builder-fields">
+        <label>Status<select name="status"><option value="pending" {{ 'selected' if payment.status == 'pending' else '' }}>Pending</option><option value="approved" {{ 'selected' if payment.status == 'approved' else '' }}>Approved</option><option value="rejected" {{ 'selected' if payment.status == 'rejected' else '' }}>Rejected</option><option value="refunded" {{ 'selected' if payment.status == 'refunded' else '' }}>Refunded</option></select></label>
+        <label>Currency<select name="currency"><option value="KES" {{ 'selected' if payment.currency == 'KES' else '' }}>KES</option><option value="USD" {{ 'selected' if payment.currency == 'USD' else '' }}>USD</option></select></label>
+        <label>Amount<input name="amount" type="number" min="0.01" step="0.01" value="{{ payment.amount_kes if payment.currency == 'KES' else payment.amount_usd }}" required></label>
+        <label>Reference<input name="transaction_code" value="{{ payment.transaction_code or '' }}"></label>
+        <label>Admin notes<textarea name="admin_notes" rows="2">{{ payment.admin_notes }}</textarea></label>
+        <button class="button button-outline button-small">Save payment</button>
+      </form></details>
+      {% if payment.status == 'pending' %}<form method="post" action="{{ url_for('approve_payment', payment_id=payment.id) }}"><button class="button button-green">Approve &amp; activate plan</button></form>{% endif %}
+      {% if current_user.role == 'system_admin' and payment.status != 'approved' %}<button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_admin_payment', payment_id=payment.id) }}" data-confirm-message="Delete erroneous payment {{ payment.id }}?">Delete record</button>{% endif %}
+    </article>
+    {% else %}<div class="panel empty-state"><h3>No payment submissions.</h3></div>{% endfor %}
+  </div>
+</section>
 {% endblock %}

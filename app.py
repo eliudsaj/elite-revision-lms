@@ -35,6 +35,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from botocore.exceptions import ClientError
 
+mimetypes.add_type(
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".docx",
+)
+mimetypes.add_type("application/msword", ".doc")
+
 db = SQLAlchemy()
 login_manager = LoginManager()
 login_manager.login_view = "login"
@@ -464,6 +470,7 @@ class User(UserMixin, db.Model):
     email = db.Column(db.String(255), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default="student")
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
     curriculum = db.Column(db.String(40))
     grade_level = db.Column(db.String(80))
     exam_centre_access = db.Column(db.Boolean, nullable=False, default=False)
@@ -516,9 +523,13 @@ class Course(db.Model):
     __tablename__ = "courses"
     id = db.Column(db.Integer, primary_key=True)
     title = db.Column(db.String(160), nullable=False)
+    slug = db.Column(db.String(160), unique=True, index=True)
     curriculum = db.Column(db.String(40), nullable=False)
     level = db.Column(db.String(80), nullable=False)
     subject = db.Column(db.String(80), nullable=False)
+    summary = db.Column(db.Text, nullable=False, default="")
+    exam_mode = db.Column(db.Boolean, nullable=False, default=False)
+    is_archived = db.Column(db.Boolean, nullable=False, default=False)
     price_usd = db.Column(db.Numeric(8, 2), nullable=False, default=0)
     price_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
     is_published = db.Column(db.Boolean, nullable=False, default=False)
@@ -550,6 +561,7 @@ class Lesson(db.Model):
     pdf_url = db.Column(db.String(500))
     pdf_data = db.Column(db.LargeBinary)
     pdf_filename = db.Column(db.String(255))
+    video_url = db.Column(db.String(1000))
     order_index = db.Column(db.Integer, nullable=False, default=0)
     course = db.relationship("Course", back_populates="lessons")
     questions = db.relationship("QuizQuestion", back_populates="lesson")
@@ -654,6 +666,9 @@ class Tutor(db.Model):
     fee_verified = db.Column(db.Boolean, nullable=False, default=False)
     verification_notes = db.Column(db.Text)
     verified = db.Column(db.Boolean, nullable=False, default=False)
+    verification_status = db.Column(
+        db.String(20), nullable=False, default="pending"
+    )
     curriculum = db.Column(db.String(80), nullable=False)
     subjects = db.Column(db.JSON, nullable=False, default=list)
     hourly_rate_usd = db.Column(db.Numeric(8, 2), nullable=False)
@@ -897,6 +912,7 @@ class SchoolPayment(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     reviewed_at = db.Column(db.DateTime)
     reviewer_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    admin_notes = db.Column(db.Text, nullable=False, default="")
     school = db.relationship("School")
     reviewer = db.relationship("User")
 
@@ -917,6 +933,7 @@ class PaymentSubmission(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     reviewed_at = db.Column(db.DateTime)
     reviewer_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    admin_notes = db.Column(db.Text, nullable=False, default="")
     student = db.relationship("User", foreign_keys=[student_id])
     reviewer = db.relationship("User", foreign_keys=[reviewer_id])
 
@@ -1007,13 +1024,17 @@ def serve_material_file(file_path, filename, mimetype):
             ExpiresIn=300,
         )
         return redirect(presigned_url)
-    return send_from_directory(
+    response = send_from_directory(
         current_app.static_folder,
         file_path,
         mimetype=mimetype,
         as_attachment=True,
         download_name=filename,
     )
+    response.direct_passthrough = False
+    response.get_data()
+    response.close()
+    return response
 
 
 def save_tutor_document(uploaded):
@@ -1164,6 +1185,7 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    app.config["CSRF_ENABLED"] = not app.config.get("TESTING", False)
     app.config["R2_ENABLED"] = all(
         app.config.get(key)
         for key in (
@@ -1329,6 +1351,31 @@ def create_app(test_config=None):
                 if current_user.is_authenticated and current_user.role in {"student", "parent"}
                 else None
             ),
+            "csrf_token": generate_csrf_token,
+        }
+
+    @app.context_processor
+    def admin_navigation_context():
+        if (
+            not current_user.is_authenticated
+            or current_user.role not in {"admin", "system_admin"}
+        ):
+            return {}
+        return {
+            "admin_counts": {
+                "pending_payments": PaymentSubmission.query.filter_by(
+                    status="pending"
+                ).count(),
+                "unverified_tutors": Tutor.query.filter(
+                    Tutor.verification_status != "verified"
+                ).count(),
+                "pending_school_approvals": SchoolPayment.query.filter(
+                    SchoolPayment.status.in_(["pending", "awaiting_checkout"])
+                ).count(),
+                "pending_payouts": TutorPayout.query.filter_by(
+                    status="pending"
+                ).count(),
+            }
         }
 
     def roles_required(*roles):
@@ -1348,8 +1395,29 @@ def create_app(test_config=None):
             return wrapped
         return decorator
 
+    def generate_csrf_token():
+        token = session.get("_csrf_token")
+        if not token:
+            token = secrets.token_urlsafe(32)
+            session["_csrf_token"] = token
+        return token
+
+    def csrf_protected(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if (
+                request.method == "POST"
+                and
+                app.config["CSRF_ENABLED"]
+                and request.form.get("_csrf_token")
+                != session.get("_csrf_token")
+            ):
+                abort(400, description="Invalid or missing CSRF token.")
+            return view(*args, **kwargs)
+        return wrapped
+
     def can_manage_course(course):
-        return current_user.role == "admin" or (
+        return current_user.role in {"admin", "system_admin"} or (
             current_user.role == "tutor" and course.created_by_id == current_user.id
         )
 
@@ -2618,6 +2686,7 @@ def create_app(test_config=None):
 
     @app.post("/admin/school-payments/<int:payment_id>/approve")
     @roles_required("admin")
+    @csrf_protected
     def approve_school_payment(payment_id):
         payment = db.session.get(SchoolPayment, payment_id)
         if not payment:
@@ -2639,8 +2708,72 @@ def create_app(test_config=None):
         flash(f"{school.name} is active on {school.subscription_tier}.", "success")
         return redirect(url_for("admin_dashboard"))
 
+    @app.post("/admin/school-payments/<int:payment_id>/edit")
+    @roles_required("admin")
+    @csrf_protected
+    def edit_school_payment(payment_id):
+        payment = db.session.get(SchoolPayment, payment_id)
+        if payment is None:
+            abort(404)
+        status = request.form.get("status", "")
+        currency = request.form.get("currency", "")
+        try:
+            amount = Decimal(request.form.get("amount", ""))
+            if amount <= 0 or not amount.is_finite():
+                raise InvalidOperation
+        except (InvalidOperation, ValueError):
+            flash("Enter a positive payment amount.", "error")
+            return redirect(url_for("admin_approvals"))
+        if status not in {
+            "pending", "awaiting_checkout", "approved", "rejected", "refunded"
+        } or currency not in {"KES", "USD"}:
+            flash("Choose a valid status and currency.", "error")
+            return redirect(url_for("admin_approvals"))
+        payment.amount_usd = amount if currency == "USD" else Decimal("0")
+        payment.amount_kes = amount if currency == "KES" else Decimal("0")
+        payment.transaction_code = (
+            request.form.get("transaction_code", "").strip().upper() or None
+        )
+        payment.admin_notes = request.form.get("admin_notes", "").strip()[:2000]
+        payment.status = status
+        payment.reviewed_at = datetime.now(timezone.utc)
+        payment.reviewer_id = current_user.id
+        if status == "approved":
+            school = db.session.get(School, payment.school_id)
+            tier = SCHOOL_TIERS[payment.subscription_tier]
+            school.subscription_tier = payment.subscription_tier
+            school.subscription_period = payment.billing_period
+            school.student_limit = tier["student_limit"]
+            school.is_active = True
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash("That transaction reference already exists.", "error")
+            return redirect(url_for("admin_approvals"))
+        flash("The school payment was updated.", "success")
+        return redirect(url_for("admin_approvals"))
+
+    @app.post("/admin/school-payments/<int:payment_id>/delete")
+    @roles_required("admin")
+    @csrf_protected
+    def delete_school_payment(payment_id):
+        if current_user.role != "system_admin":
+            abort(403)
+        payment = db.session.get(SchoolPayment, payment_id)
+        if payment is None:
+            abort(404)
+        if payment.status == "approved":
+            flash("Approved school payments cannot be deleted.", "error")
+            return redirect(url_for("admin_approvals"))
+        db.session.delete(payment)
+        db.session.commit()
+        flash("The erroneous school payment was deleted.", "success")
+        return redirect(url_for("admin_approvals"))
+
     @app.post("/admin/tutor-payouts/<int:payout_id>/approve")
     @roles_required("admin")
+    @csrf_protected
     def approve_tutor_payout(payout_id):
         payout = db.session.get(TutorPayout, payout_id)
         if not payout:
@@ -2657,6 +2790,159 @@ def create_app(test_config=None):
     @roles_required("admin")
     def admin_dashboard():
         return redirect(url_for("admin_courses"))
+
+    @app.route("/admin/users", methods=["GET", "POST"])
+    @roles_required("admin")
+    @csrf_protected
+    def admin_users():
+        valid_roles = {
+            "student", "parent", "tutor", "school_admin",
+            "school_teacher", "system_admin", "admin",
+        }
+        if request.method == "POST":
+            action = request.form.get("action", "")
+            email = request.form.get("email", "").strip().lower()
+            full_name = request.form.get("full_name", "").strip()
+            role = request.form.get("role", "")
+            password = request.form.get("password", "")
+            if (
+                action not in {"create", "edit"}
+                or not full_name or not email
+                or role not in valid_roles
+                or len(password) < 8 and action == "create"
+            ):
+                flash("Enter a valid name, email, role and password.", "error")
+                return redirect(url_for("admin_users"))
+            if action == "create":
+                if User.query.filter_by(email=email).first():
+                    flash("A user with that email already exists.", "error")
+                    return redirect(url_for("admin_users"))
+                user = User(
+                    full_name=full_name[:120],
+                    email=email,
+                    role=role,
+                    curriculum=request.form.get("curriculum", "").strip() or None,
+                    grade_level=request.form.get("grade_level", "").strip() or None,
+                    exam_centre_access=(
+                        request.form.get("exam_centre_access") == "on"
+                    ),
+                    is_active=request.form.get("is_active", "on") == "on",
+                )
+                user.set_password(password)
+                db.session.add(user)
+                db.session.commit()
+                flash(f"{user.full_name} was created.", "success")
+                return redirect(url_for("admin_users"))
+
+            user = db.session.get(
+                User, request.form.get("user_id", type=int)
+            )
+            if user is None:
+                abort(404)
+            if User.query.filter(
+                User.email == email, User.id != user.id
+            ).first():
+                flash("A user with that email already exists.", "error")
+                return redirect(url_for("admin_users"))
+            is_active = request.form.get("is_active") == "on"
+            if user.id == current_user.id and not is_active:
+                flash("You cannot suspend your own active administrator account.", "error")
+                return redirect(url_for("admin_users"))
+            user.full_name = full_name[:120]
+            user.email = email
+            user.role = role
+            user.curriculum = request.form.get("curriculum", "").strip() or None
+            user.grade_level = request.form.get("grade_level", "").strip() or None
+            user.exam_centre_access = (
+                request.form.get("exam_centre_access") == "on"
+            )
+            user.is_active = is_active
+            if password:
+                if len(password) < 8:
+                    flash("A replacement password must contain at least 8 characters.", "error")
+                    return redirect(url_for("admin_users"))
+                user.set_password(password)
+            db.session.commit()
+            flash(f"{user.full_name} was updated.", "success")
+            return redirect(url_for("admin_users"))
+
+        query = User.query
+        search = request.args.get("search", "").strip()
+        role_filter = request.args.get("role", "")
+        curriculum_filter = request.args.get("curriculum", "")
+        status_filter = request.args.get("status", "")
+        if search:
+            query = query.filter(or_(
+                User.full_name.ilike(f"%{search}%"),
+                User.email.ilike(f"%{search}%"),
+            ))
+        if role_filter:
+            query = query.filter_by(role=role_filter)
+        if curriculum_filter:
+            curriculum_values = {
+                "Cambridge": ["Cambridge International", "CAMBRIDGE_IGCSE"],
+                "Kenya CBC": ["Kenya CBC", "KENYA_CBC"],
+            }.get(curriculum_filter, [curriculum_filter])
+            query = query.filter(User.curriculum.in_(curriculum_values))
+        if status_filter == "active":
+            query = query.filter_by(is_active=True)
+        elif status_filter == "suspended":
+            query = query.filter_by(is_active=False)
+        pagination = query.order_by(User.full_name).paginate(
+            page=request.args.get("page", 1, type=int),
+            per_page=25,
+            error_out=False,
+        )
+        return render_template(
+            "admin_users.html",
+            users=pagination.items,
+            pagination=pagination,
+            role_filter=role_filter,
+            curriculum_filter=curriculum_filter,
+            status_filter=status_filter,
+            search=search,
+            roles=sorted(valid_roles),
+        )
+
+    @app.post("/admin/users/<int:user_id>/delete")
+    @roles_required("admin")
+    @csrf_protected
+    def delete_admin_user(user_id):
+        if current_user.role != "system_admin":
+            abort(403)
+        user = db.session.get(User, user_id)
+        if user is None:
+            abort(404)
+        if user.id == current_user.id:
+            flash("You cannot delete your own active administrator account.", "error")
+            return redirect(url_for("admin_users"))
+
+        tutor = Tutor.query.filter_by(user_id=user.id).first()
+        linked_count = sum([
+            Subscription.query.filter_by(student_id=user.id).count(),
+            Enrollment.query.filter_by(student_id=user.id).count(),
+            PaymentSubmission.query.filter_by(student_id=user.id).count(),
+            TutorBooking.query.filter_by(tutor_id=user.id).count(),
+            TutorBooking.query.filter_by(student_id=user.id).count(),
+            Course.query.filter_by(created_by_id=user.id).count(),
+            ResourceItem.query.filter_by(author_id=user.id).count(),
+            User.query.filter_by(parent_id=user.id).count(),
+            School.query.filter_by(created_by_id=user.id).count(),
+            TuitionBooking.query.filter_by(student_id=user.id).count(),
+            TutorPayout.query.filter_by(tutor_id=tutor.id).count() if tutor else 0,
+        ])
+        if linked_count:
+            user.is_active = False
+            db.session.commit()
+            flash(
+                "This user has linked records, so their account was suspended instead of deleted.",
+                "error",
+            )
+            return redirect(url_for("admin_users"))
+        db.session.delete(user)
+        db.session.commit()
+        flash(f"{user.full_name} was deleted.", "success")
+        return redirect(url_for("admin_users"))
 
     @app.get("/admin/approvals")
     @roles_required("admin")
@@ -2763,9 +3049,15 @@ def create_app(test_config=None):
         if booking.student_id not in allowed_student_ids:
             abort(403)
         if booking.status != "completed" or not booking.tutor.verified:
-            abort(409)
+            abort(
+                409,
+                description=(
+                    "Booking is not completed by a verified tutor "
+                    f"(status={booking.status}, verified={booking.tutor.verified})."
+                ),
+            )
         if TutorReview.query.filter_by(booking_id=booking.id).first():
-            abort(409)
+            abort(409, description="A review already exists for this booking.")
         try:
             rating = int(request.form.get("rating", ""))
         except ValueError:
@@ -3023,7 +3315,7 @@ def create_app(test_config=None):
         flash(f"Your place in {group_session.subject} group tuition is confirmed.", "success")
         return redirect(url_for("tutors"))
 
-    def save_course(form, creator):
+    def save_course(form, creator, course=None):
         title = form.get("title", "").strip()
         curriculum = form.get("curriculum", "")
         level = form.get("level", "").strip()
@@ -3043,20 +3335,34 @@ def create_app(test_config=None):
                 raise InvalidOperation
         except (InvalidOperation, ValueError):
             raise ValueError("Course prices must be valid, non-negative amounts.")
-        course = Course(
-            title=title[:160],
-            curriculum=curriculum,
-            level=level[:80],
-            subject=subject[:80],
-            price_usd=price_usd,
-            price_kes=price_kes,
-            is_published=creator.role == "admin" and form.get("is_published") == "on",
-            created_by_id=creator.id,
-            school_id=creator.school_id if creator.role == "tutor" else None,
-            academic_band=academic_band[:100],
+        slug = form.get("slug", "").strip().lower()
+        if not slug:
+            slug = secure_filename(title).lower()
+        if course is None:
+            course = Course(
+                created_by_id=creator.id,
+                school_id=creator.school_id if creator.role == "tutor" else None,
+            )
+            db.session.add(course)
+        course.title = title[:160]
+        course.slug = slug[:160] or None
+        course.curriculum = curriculum
+        course.level = level[:80]
+        course.subject = subject[:80]
+        course.summary = form.get("summary", "").strip()[:5000]
+        course.exam_mode = form.get("exam_mode") == "on"
+        course.price_usd = price_usd
+        course.price_kes = price_kes
+        course.is_published = (
+            creator.role in {"admin", "system_admin"}
+            and form.get("is_published") == "on"
         )
-        db.session.add(course)
-        db.session.commit()
+        course.academic_band = academic_band[:100]
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            raise ValueError("A course with that slug/code already exists.")
         return course
 
     def managed_course_or_404(course_id):
@@ -3069,6 +3375,7 @@ def create_app(test_config=None):
 
     @app.route("/admin/courses", methods=["GET", "POST"])
     @roles_required("admin")
+    @csrf_protected
     def admin_courses():
         if request.method == "POST":
             try:
@@ -3080,12 +3387,13 @@ def create_app(test_config=None):
                 return redirect(url_for("admin_courses"))
         courses = Course.query.order_by(Course.title).all()
         return render_template(
-            "course_builder.html", courses=courses, builder_role="admin",
+            "admin_courses.html", courses=courses,
             taxonomy=CURRICULUM_TAXONOMY,
         )
 
     @app.post("/admin/courses/<int:course_id>/publish")
     @roles_required("admin")
+    @csrf_protected
     def publish_course(course_id):
         course = db.session.get(Course, course_id)
         if course is None:
@@ -3093,6 +3401,53 @@ def create_app(test_config=None):
         course.is_published = not course.is_published
         db.session.commit()
         flash(f"{course.title} is now {'published' if course.is_published else 'a draft'}.", "success")
+        return redirect(url_for("admin_courses"))
+
+    @app.post("/admin/courses/<int:course_id>/edit")
+    @roles_required("admin")
+    @csrf_protected
+    def edit_admin_course(course_id):
+        course = managed_course_or_404(course_id)
+        try:
+            save_course(request.form, current_user, course)
+        except ValueError as error:
+            flash(str(error), "error")
+            return redirect(url_for("admin_courses"))
+        flash(f"{course.title} was updated.", "success")
+        return redirect(url_for("admin_courses"))
+
+    @app.post("/admin/courses/<int:course_id>/delete")
+    @roles_required("admin")
+    @csrf_protected
+    def delete_admin_course(course_id):
+        course = managed_course_or_404(course_id)
+        has_progress = (
+            Enrollment.query.filter_by(course_id=course.id).count()
+            or ExamAttempt.query.filter_by(course_id=course.id).count()
+            or LessonProgress.query.join(Lesson).filter(
+                Lesson.course_id == course.id
+            ).count()
+        )
+        if has_progress:
+            course.is_archived = True
+            course.is_published = False
+            db.session.commit()
+            flash(
+                "Learners have progress in this course, so it was archived instead of deleted.",
+                "success",
+            )
+            return redirect(url_for("admin_courses"))
+        SchoolAssignment.query.filter_by(course_id=course.id).update(
+            {SchoolAssignment.course_id: None},
+            synchronize_session=False,
+        )
+        ResourceItem.query.filter_by(course_id=course.id).update(
+            {ResourceItem.course_id: None},
+            synchronize_session=False,
+        )
+        db.session.delete(course)
+        db.session.commit()
+        flash(f"{course.title} was deleted.", "success")
         return redirect(url_for("admin_courses"))
 
     @app.route("/tutor/materials", methods=["GET", "POST"])
@@ -3280,12 +3635,17 @@ def create_app(test_config=None):
 
     @app.post("/content/course/<int:course_id>/lessons")
     @roles_required("admin", "tutor")
+    @csrf_protected
     def create_lesson(course_id):
         course = managed_course_or_404(course_id)
         title = request.form.get("title", "").strip()
         if not title:
             flash("Add a lesson title.", "error")
-            return redirect(url_for("admin_courses" if current_user.role == "admin" else "tutor_materials"))
+            return redirect(url_for(
+                "admin_courses"
+                if current_user.role in {"admin", "system_admin"}
+                else "tutor_materials"
+            ))
         objectives = [
             item.strip()[:300] for item in request.form.get("objectives", "").splitlines()
             if item.strip()
@@ -3294,7 +3654,11 @@ def create_app(test_config=None):
         pdf_data = upload.read() if upload and upload.filename else None
         if pdf_data and (len(pdf_data) > 8 * 1024 * 1024 or not pdf_data.startswith(b"%PDF-")):
             flash("Revision packs must be valid PDF files under 8 MB.", "error")
-            return redirect(url_for("admin_courses" if current_user.role == "admin" else "tutor_materials"))
+            return redirect(url_for(
+                "admin_courses"
+                if current_user.role in {"admin", "system_admin"}
+                else "tutor_materials"
+            ))
         lesson_obj = Lesson(
             course_id=course.id,
             title=title[:160],
@@ -3312,10 +3676,105 @@ def create_app(test_config=None):
         )
         db.session.commit()
         flash(f"Lesson “{lesson_obj.title}” added.", "success")
-        return redirect(url_for("admin_courses" if current_user.role == "admin" else "tutor_materials"))
+        return redirect(url_for(
+            "admin_courses"
+            if current_user.role in {"admin", "system_admin"}
+            else "tutor_materials"
+        ))
+
+    @app.post("/content/lesson/<int:lesson_id>/edit")
+    @roles_required("admin", "tutor")
+    @csrf_protected
+    def edit_lesson(lesson_id):
+        lesson_obj = db.session.get(Lesson, lesson_id)
+        if lesson_obj is None:
+            abort(404)
+        managed_course_or_404(lesson_obj.course_id)
+        title = request.form.get("title", "").strip()
+        if not title:
+            flash("Add a lesson title.", "error")
+            return redirect(url_for("admin_courses"))
+        lesson_obj.title = title[:160]
+        lesson_obj.objectives_json = [
+            item.strip()[:300]
+            for item in request.form.get("objectives", "").splitlines()
+            if item.strip()
+        ]
+        lesson_obj.notes_html = sanitize_rich_text(
+            request.form.get("notes_html", "")
+        )
+        lesson_obj.examples_html = sanitize_rich_text(
+            request.form.get("examples_html", "")
+        )
+        lesson_obj.video_url = request.form.get("video_url", "").strip()[:1000] or None
+        lesson_obj.pdf_url = request.form.get("pdf_url", "").strip()[:500] or None
+        upload = request.files.get("pdf_file")
+        if upload and upload.filename:
+            pdf_data = upload.read()
+            if len(pdf_data) > 8 * 1024 * 1024 or not pdf_data.startswith(b"%PDF-"):
+                flash("Revision packs must be valid PDF files under 8 MB.", "error")
+                return redirect(url_for("admin_courses"))
+            lesson_obj.pdf_data = pdf_data
+            lesson_obj.pdf_filename = secure_filename(upload.filename)[:255]
+        elif request.form.get("remove_pdf") == "on":
+            lesson_obj.pdf_data = None
+            lesson_obj.pdf_filename = None
+            lesson_obj.pdf_url = None
+        db.session.commit()
+        flash(f"Lesson “{lesson_obj.title}” was updated.", "success")
+        return redirect(url_for("admin_courses"))
+
+    @app.post("/content/lesson/<int:lesson_id>/delete")
+    @roles_required("admin", "tutor")
+    @csrf_protected
+    def delete_lesson(lesson_id):
+        lesson_obj = db.session.get(Lesson, lesson_id)
+        if lesson_obj is None:
+            abort(404)
+        managed_course_or_404(lesson_obj.course_id)
+        if (
+            LessonProgress.query.filter_by(lesson_id=lesson_obj.id).count()
+            or ExamAttempt.query.filter_by(lesson_id=lesson_obj.id).count()
+        ):
+            flash(
+                "This lesson has learner progress or exam attempts and cannot be deleted.",
+                "error",
+            )
+            return redirect(url_for("admin_courses"))
+        ResourceItem.query.filter_by(lesson_id=lesson_obj.id).update(
+            {ResourceItem.lesson_id: None},
+            synchronize_session=False,
+        )
+        db.session.delete(lesson_obj)
+        db.session.commit()
+        flash("The lesson was deleted.", "success")
+        return redirect(url_for("admin_courses"))
+
+    @app.post("/content/course/<int:course_id>/lessons/reorder")
+    @roles_required("admin", "tutor")
+    @csrf_protected
+    def reorder_lessons(course_id):
+        course = managed_course_or_404(course_id)
+        raw_ids = request.form.get("lesson_ids", "")
+        lesson_ids = [
+            int(item) for item in raw_ids.split(",") if item.strip().isdigit()
+        ]
+        lessons = {
+            lesson.id: lesson
+            for lesson in Lesson.query.filter_by(course_id=course.id).all()
+        }
+        if len(lesson_ids) != len(lessons) or set(lesson_ids) != set(lessons):
+            flash("The lesson order was invalid.", "error")
+            return redirect(url_for("admin_courses"))
+        for index, lesson_id in enumerate(lesson_ids, start=1):
+            lessons[lesson_id].order_index = index
+        db.session.commit()
+        flash("Lesson order was updated.", "success")
+        return redirect(url_for("admin_courses"))
 
     @app.post("/content/lesson/<int:lesson_id>/questions")
     @roles_required("admin", "tutor")
+    @csrf_protected
     def create_question(lesson_id):
         lesson_obj = db.session.get(Lesson, lesson_id)
         if lesson_obj is None:
@@ -3342,7 +3801,53 @@ def create_app(test_config=None):
             ))
             db.session.commit()
             flash("Practice and examination question added.", "success")
-        return redirect(url_for("admin_courses" if current_user.role == "admin" else "tutor_materials"))
+        return redirect(url_for(
+            "admin_courses"
+            if current_user.role in {"admin", "system_admin"}
+            else "tutor_materials"
+        ))
+
+    @app.post("/content/question/<int:question_id>/edit")
+    @roles_required("admin", "tutor")
+    @csrf_protected
+    def edit_question(question_id):
+        question = db.session.get(QuizQuestion, question_id)
+        if question is None:
+            abort(404)
+        managed_course_or_404(question.course_id)
+        correct = request.form.get("correct_option", "").upper()
+        values = {
+            "question_text": request.form.get("question_text", "").strip(),
+            "option_a": request.form.get("option_a", "").strip(),
+            "option_b": request.form.get("option_b", "").strip(),
+            "option_c": request.form.get("option_c", "").strip(),
+            "option_d": request.form.get("option_d", "").strip(),
+        }
+        if not all(values.values()) or correct not in {"A", "B", "C", "D"}:
+            flash("Enter the question, all four options and a valid correct answer.", "error")
+            return redirect(url_for("admin_courses"))
+        for key, value in values.items():
+            setattr(question, key, value)
+        question.correct_option = correct
+        question.explanation = sanitize_rich_text(
+            request.form.get("explanation", "")
+        )
+        db.session.commit()
+        flash("The practice/exam question was updated.", "success")
+        return redirect(url_for("admin_courses"))
+
+    @app.post("/content/question/<int:question_id>/delete")
+    @roles_required("admin", "tutor")
+    @csrf_protected
+    def delete_question(question_id):
+        question = db.session.get(QuizQuestion, question_id)
+        if question is None:
+            abort(404)
+        managed_course_or_404(question.course_id)
+        db.session.delete(question)
+        db.session.commit()
+        flash("The practice/exam question was deleted.", "success")
+        return redirect(url_for("admin_courses"))
 
     @app.get("/admin/tutors")
     @roles_required("admin")
@@ -3352,6 +3857,7 @@ def create_app(test_config=None):
 
     @app.post("/admin/tutors/<int:tutor_id>/verify")
     @roles_required("admin")
+    @csrf_protected
     def verify_tutor(tutor_id):
         tutor = db.session.get(Tutor, tutor_id)
         if tutor is None:
@@ -3365,6 +3871,9 @@ def create_app(test_config=None):
             flash("Add and review teaching credentials before verifying this tutor.", "error")
             return redirect(url_for("admin_tutors"))
         tutor.verified = request.form.get("is_verified", "on") == "on"
+        tutor.verification_status = (
+            "verified" if tutor.verified else "pending"
+        )
         tutor.cv_screened = request.form.get("cv_screened") == "on"
         tutor.tsc_academic_verified = (
             request.form.get("tsc_academic_verified") == "on"
@@ -3380,8 +3889,47 @@ def create_app(test_config=None):
         )
         return redirect(url_for("admin_tutors"))
 
+    @app.post("/admin/tutors/<int:tutor_id>/edit")
+    @roles_required("admin")
+    @csrf_protected
+    def edit_admin_tutor(tutor_id):
+        tutor = db.session.get(Tutor, tutor_id)
+        if tutor is None:
+            abort(404)
+        status = request.form.get("verification_status", "")
+        try:
+            hourly_rate_usd = Decimal(
+                request.form.get("hourly_rate_usd", "")
+            )
+            hourly_rate_kes = Decimal(
+                request.form.get("hourly_rate_kes", "")
+            )
+            if (
+                status not in {"verified", "pending", "suspended"}
+                or hourly_rate_usd < 0
+                or hourly_rate_kes < 0
+                or not hourly_rate_usd.is_finite()
+                or not hourly_rate_kes.is_finite()
+            ):
+                raise InvalidOperation
+        except (InvalidOperation, ValueError):
+            flash("Choose a valid verification status and non-negative rates.", "error")
+            return redirect(url_for("admin_tutors"))
+        tutor.verification_status = status
+        tutor.verified = status == "verified"
+        tutor.hourly_rate_usd = hourly_rate_usd
+        tutor.hourly_rate_kes = hourly_rate_kes
+        tutor.is_available = status == "verified"
+        tutor.verification_notes = (
+            request.form.get("verification_notes", "").strip()[:1000]
+        )
+        db.session.commit()
+        flash(f"{tutor.full_name}'s verification and rates were updated.", "success")
+        return redirect(url_for("admin_tutors"))
+
     @app.post("/admin/tutors/<int:tutor_id>/approve-fee")
     @roles_required("admin")
+    @csrf_protected
     def approve_tutor_fee(tutor_id):
         tutor = db.session.get(Tutor, tutor_id)
         if tutor is None:
@@ -3542,7 +4090,12 @@ def create_app(test_config=None):
             role_matches = expected_role not in {"student", "parent"} or (
                 user is not None and user.role == expected_role
             )
-            if user and role_matches and user.check_password(request.form.get("password", "")):
+            if (
+                user
+                and user.is_active
+                and role_matches
+                and user.check_password(request.form.get("password", ""))
+            ):
                 login_user(user)
                 if user.role == "parent":
                     return redirect(url_for("parent_report"))
@@ -3756,18 +4309,16 @@ def create_app(test_config=None):
             PaymentSubmission.status != "pending",
             PaymentSubmission.created_at.desc(),
         ).all()
-        return render_template("admin_payments.html", payments=payments)
+        return render_template(
+            "admin_payments.html",
+            payments=payments,
+            plans=PLANS,
+        )
 
-    @app.post("/admin/payments/<int:payment_id>/approve")
-    @roles_required("admin")
-    def approve_payment(payment_id):
-        payment = db.session.get(PaymentSubmission, payment_id)
-        if payment is None:
-            abort(404)
-        if payment.status != "pending":
-            flash("This payment has already been reviewed.", "info")
-            return redirect(url_for("admin_payments"))
-        subscription = Subscription.query.filter_by(student_id=payment.student_id).first()
+    def activate_payment_submission(payment):
+        subscription = Subscription.query.filter_by(
+            student_id=payment.student_id
+        ).first()
         if subscription is None:
             subscription = Subscription(student_id=payment.student_id)
             db.session.add(subscription)
@@ -3777,6 +4328,176 @@ def create_app(test_config=None):
         subscription.amount_usd = payment.amount_usd
         subscription.amount_kes = payment.amount_kes
         subscription.renews_at = datetime.now(timezone.utc) + timedelta(days=30)
+
+    @app.post("/admin/payments/manual")
+    @roles_required("admin")
+    @csrf_protected
+    def manual_admin_payment():
+        target_type = request.form.get("target_type", "")
+        target_id = request.form.get("target_id", type=int)
+        status = request.form.get("status", "pending")
+        method = request.form.get("payment_method", "")
+        currency = request.form.get("currency", "")
+        reference = request.form.get("transaction_code", "").strip().upper()
+        try:
+            amount = Decimal(request.form.get("amount", ""))
+            if amount <= 0 or not amount.is_finite():
+                raise InvalidOperation
+        except (InvalidOperation, ValueError):
+            flash("Enter a positive payment amount.", "error")
+            return redirect(url_for("admin_payments"))
+        if (
+            target_type not in {"learner", "parent", "school"}
+            or status not in {"pending", "approved"}
+            or method not in {"M-Pesa", "IntaSend", "Bank", "PayPal"}
+            or currency not in {"KES", "USD"}
+        ):
+            flash("Choose a valid target, payment method, currency and status.", "error")
+            return redirect(url_for("admin_payments"))
+        if method == "M-Pesa" and not reference:
+            flash("Enter the M-Pesa transaction reference.", "error")
+            return redirect(url_for("admin_payments"))
+
+        if target_type == "school":
+            school = db.session.get(School, target_id)
+            if school is None:
+                abort(404)
+            tier = request.form.get("subscription_tier", "Campus Pro")
+            if tier not in {"Campus Pro", "Enterprise"}:
+                flash("Choose a valid paid school tier.", "error")
+                return redirect(url_for("admin_payments"))
+            payment = SchoolPayment(
+                school_id=school.id,
+                subscription_tier=tier,
+                billing_period=request.form.get("billing_period", "annual"),
+                amount_usd=amount if currency == "USD" else Decimal("0"),
+                amount_kes=amount if currency == "KES" else Decimal("0"),
+                method=method,
+                transaction_code=reference or None,
+                status="approved" if status == "approved" else "pending",
+                admin_notes=request.form.get("admin_notes", "").strip()[:2000],
+            )
+            db.session.add(payment)
+            if status == "approved":
+                school.subscription_tier = tier
+                school.subscription_period = payment.billing_period
+                school.student_limit = SCHOOL_TIERS[tier]["student_limit"]
+                school.is_active = True
+                payment.reviewed_at = datetime.now(timezone.utc)
+                payment.reviewer_id = current_user.id
+        else:
+            target = db.session.get(User, target_id)
+            if target is None or target.role != (
+                "student" if target_type == "learner" else "parent"
+            ):
+                abort(404)
+            plan_key = request.form.get("plan_key", "standard")
+            if plan_key not in PLANS:
+                flash("Choose a valid plan.", "error")
+                return redirect(url_for("admin_payments"))
+            payment = PaymentSubmission(
+                student_id=target.id,
+                plan_key=plan_key,
+                plan_name=PLANS[plan_key]["name"],
+                amount_usd=amount if currency == "USD" else Decimal("0"),
+                amount_kes=amount if currency == "KES" else Decimal("0"),
+                currency=currency,
+                payment_method=method,
+                transaction_code=reference or None,
+                status=status,
+                admin_notes=request.form.get("admin_notes", "").strip()[:2000],
+            )
+            db.session.add(payment)
+            if status == "approved":
+                activate_payment_submission(payment)
+                payment.reviewed_at = datetime.now(timezone.utc)
+                payment.reviewer_id = current_user.id
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash("That transaction reference already exists.", "error")
+            return redirect(url_for("admin_payments"))
+        flash("The manual payment record was created.", "success")
+        return redirect(url_for("admin_payments"))
+
+    @app.post("/admin/payments/<int:payment_id>/edit")
+    @roles_required("admin")
+    @csrf_protected
+    def edit_admin_payment(payment_id):
+        payment = db.session.get(PaymentSubmission, payment_id)
+        if payment is None:
+            abort(404)
+        status = request.form.get("status", "")
+        currency = request.form.get("currency", "")
+        try:
+            amount = Decimal(request.form.get("amount", ""))
+            if amount <= 0 or not amount.is_finite():
+                raise InvalidOperation
+        except (InvalidOperation, ValueError):
+            flash("Enter a positive payment amount.", "error")
+            return redirect(url_for("admin_payments"))
+        if status not in {"pending", "approved", "rejected", "refunded"}:
+            flash("Choose a valid payment status.", "error")
+            return redirect(url_for("admin_payments"))
+        if currency not in {"KES", "USD"}:
+            flash("Choose KES or USD.", "error")
+            return redirect(url_for("admin_payments"))
+        payment.currency = currency
+        payment.amount_usd = amount if currency == "USD" else Decimal("0")
+        payment.amount_kes = amount if currency == "KES" else Decimal("0")
+        payment.transaction_code = (
+            request.form.get("transaction_code", "").strip().upper() or None
+        )
+        payment.admin_notes = request.form.get("admin_notes", "").strip()[:2000]
+        payment.status = status
+        payment.reviewed_at = datetime.now(timezone.utc)
+        payment.reviewer_id = current_user.id
+        if status == "approved":
+            activate_payment_submission(payment)
+        elif status in {"rejected", "refunded"}:
+            subscription = Subscription.query.filter_by(
+                student_id=payment.student_id
+            ).first()
+            if subscription:
+                subscription.status = "inactive"
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash("That transaction reference already exists.", "error")
+            return redirect(url_for("admin_payments"))
+        flash("The payment record was updated.", "success")
+        return redirect(url_for("admin_payments"))
+
+    @app.post("/admin/payments/<int:payment_id>/delete")
+    @roles_required("admin")
+    @csrf_protected
+    def delete_admin_payment(payment_id):
+        if current_user.role != "system_admin":
+            abort(403)
+        payment = db.session.get(PaymentSubmission, payment_id)
+        if payment is None:
+            abort(404)
+        if payment.status == "approved":
+            flash("Approved payment records cannot be deleted.", "error")
+            return redirect(url_for("admin_payments"))
+        db.session.delete(payment)
+        db.session.commit()
+        flash("The erroneous payment record was deleted.", "success")
+        return redirect(url_for("admin_payments"))
+
+    @app.post("/admin/payments/<int:payment_id>/approve")
+    @roles_required("admin")
+    @csrf_protected
+    def approve_payment(payment_id):
+        payment = db.session.get(PaymentSubmission, payment_id)
+        if payment is None:
+            abort(404)
+        if payment.status != "pending":
+            flash("This payment has already been reviewed.", "info")
+            return redirect(url_for("admin_payments"))
+        activate_payment_submission(payment)
         payment.status = "approved"
         payment.reviewed_at = datetime.now(timezone.utc)
         payment.reviewer_id = current_user.id
@@ -3792,7 +4513,9 @@ def create_app(test_config=None):
                 "parent": "parent_report",
                 "tutor": "tutor_studio",
                 "admin": "admin_courses",
+                "system_admin": "admin_courses",
                 "school_admin": "school_admin",
+                "school_teacher": "school_admin",
             }
             destination = destinations.get(current_user.role)
             if destination:
@@ -4080,6 +4803,7 @@ def create_app(test_config=None):
         additions = {
             "users": {
                 "study_streak_days": "INTEGER NOT NULL DEFAULT 0",
+                "is_active": "BOOLEAN NOT NULL DEFAULT TRUE",
                 "curriculum": "VARCHAR(40)",
                 "grade_level": "VARCHAR(80)",
                 "exam_centre_access": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -4092,10 +4816,15 @@ def create_app(test_config=None):
                 "created_by_id": "INTEGER REFERENCES users(id)",
                 "school_id": "INTEGER REFERENCES schools(id)",
                 "academic_band": "VARCHAR(100)",
+                "slug": "VARCHAR(160)",
+                "summary": "TEXT NOT NULL DEFAULT ''",
+                "exam_mode": "BOOLEAN NOT NULL DEFAULT FALSE",
+                "is_archived": "BOOLEAN NOT NULL DEFAULT FALSE",
             },
             "lessons": {
                 "pdf_data": binary_type,
                 "pdf_filename": "VARCHAR(255)",
+                "video_url": "VARCHAR(1000)",
             },
             "tutors": {
                 "tsc_credentials": "VARCHAR(255) NOT NULL DEFAULT ''",
@@ -4120,17 +4849,24 @@ def create_app(test_config=None):
                     f"BOOLEAN NOT NULL DEFAULT {boolean_default}"
                 ),
                 "fee_verified": f"BOOLEAN NOT NULL DEFAULT {boolean_default}",
+                "verification_status": (
+                    "VARCHAR(20) NOT NULL DEFAULT 'pending'"
+                ),
             },
             "schools": {
                 "subscription_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
             },
             "school_payments": {
                 "billing_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
+                "admin_notes": "TEXT NOT NULL DEFAULT ''",
             },
             "subscriptions": {
                 "plan_key": "VARCHAR(40) NOT NULL DEFAULT 'basic'",
                 "amount_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
                 "amount_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+            },
+            "payment_submissions": {
+                "admin_notes": "TEXT NOT NULL DEFAULT ''",
             },
             "resource_items": {
                 "practice_json": "JSON",
@@ -5436,6 +6172,7 @@ def seed_curriculum_data():
                 tsc_credentials=tutor_spec["tsc"],
                 cambridge_credentials=tutor_spec["cambridge"],
                 verified=True,
+                verification_status="verified",
                 curriculum=tutor_spec["curriculum"],
                 subjects=tutor_spec["subjects"],
                 hourly_rate_usd=tutor_spec["usd"],
@@ -5462,6 +6199,7 @@ def seed_curriculum_data():
             tutor.rating = tutor.rating or tutor_spec["rating"]
             tutor.review_count = tutor.review_count or tutor_spec["reviews"]
             if tutor.verified:
+                tutor.verification_status = "verified"
                 tutor.cv_screened = True
                 tutor.tsc_academic_verified = True
                 tutor.fee_verified = True

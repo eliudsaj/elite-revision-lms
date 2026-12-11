@@ -1,0 +1,50 @@
+{% extends "admin_base.html" %}
+{% block title %}User administration{% endblock %}
+{% block admin_content %}
+<section class="builder-page admin-page">
+  <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">ADMINISTRATION</span><h1>Users &amp; RBAC</h1><p>Search, create, edit, suspend or delete platform accounts.</p></div><button class="button button-green" type="button" data-admin-open-user-create>Create user</button></div>
+  <form method="get" class="panel admin-filter-form">
+    <label>Search<input name="search" value="{{ search }}" placeholder="Name or email"></label>
+    <label>Role<select name="role"><option value="">All roles</option>{% for role in roles %}<option value="{{ role }}" {{ 'selected' if role_filter == role else '' }}>{{ role|replace('_', ' ')|title }}</option>{% endfor %}</select></label>
+    <label>Curriculum<select name="curriculum"><option value="">All curricula</option>{% for value in ['Cambridge','Kenya CBC'] %}<option value="{{ value }}" {{ 'selected' if curriculum_filter == value else '' }}>{{ value }}</option>{% endfor %}</select></label>
+    <label>Status<select name="status"><option value="">All statuses</option><option value="active" {{ 'selected' if status_filter == 'active' else '' }}>Active</option><option value="suspended" {{ 'selected' if status_filter == 'suspended' else '' }}>Suspended</option></select></label>
+    <button class="button button-outline">Apply filters</button>
+  </form>
+  <div class="table-scroll"><table class="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Curriculum / Grade</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+    {% for user in users %}
+    <tr><td>{{ user.full_name }}</td><td>{{ user.email }}</td><td>{{ user.role|replace('_', ' ')|title }}</td><td>{{ user.curriculum or '—' }} / {{ user.grade_level or '—' }}</td><td><span class="publish-state {{ 'is-published' if user.is_active else '' }}">{{ 'Active' if user.is_active else 'Suspended' }}</span></td><td><div class="admin-action-group"><button type="button" class="button button-outline button-small" data-admin-open-user-edit data-user-id="{{ user.id }}" data-name="{{ user.full_name }}" data-email="{{ user.email }}" data-role="{{ user.role }}" data-curriculum="{{ user.curriculum or '' }}" data-grade="{{ user.grade_level or '' }}" data-active="{{ 'true' if user.is_active else 'false' }}" data-exam="{{ 'true' if user.exam_centre_access else 'false' }}">Edit</button>{% if current_user.role == 'system_admin' and user.id != current_user.id %}<button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_admin_user', user_id=user.id) }}" data-confirm-message="Delete {{ user.full_name }}? Linked accounts will be suspended instead.">Delete</button>{% endif %}</div></td></tr>
+    {% else %}<tr><td colspan="6">No users match these filters.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if pagination.pages > 1 %}<nav class="pagination" aria-label="User pages">{% for page_number in range(1, pagination.pages + 1) %}<a class="{{ 'active' if pagination.page == page_number else '' }}" href="{{ url_for('admin_users', page=page_number, search=search, role=role_filter, curriculum=curriculum_filter, status=status_filter) }}">{{ page_number }}</a>{% endfor %}</nav>{% endif %}
+</section>
+
+<dialog class="admin-user-dialog" id="admin-create-user-dialog" aria-labelledby="create-user-title">
+  <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+  <h2 id="create-user-title">Create platform user</h2>
+  <form method="post" action="{{ url_for('admin_users') }}" class="admin-user-form">
+    <input type="hidden" name="action" value="create">
+    <label>Full name<input name="full_name" maxlength="120" required></label><label>Email<input name="email" type="email" required></label>
+    <label>Role<select name="role" required>{% for role in roles %}<option value="{{ role }}">{{ role|replace('_', ' ')|title }}</option>{% endfor %}</select></label>
+    <label>Curriculum<select name="curriculum"><option value="">Not set</option><option>Cambridge International</option><option>Kenya CBC</option><option>CAMBRIDGE_IGCSE</option><option>KENYA_CBC</option></select></label>
+    <label>Grade / Stage<input name="grade_level" maxlength="80"></label>
+    <label>Initial password<input name="password" type="password" minlength="8" required></label>
+    <label class="check-row"><input type="checkbox" name="exam_centre_access"> Exam-centre access</label><label class="check-row"><input type="checkbox" name="is_active" checked> Active account</label>
+    <button class="button button-green">Create user</button>
+  </form>
+</dialog>
+
+<dialog class="admin-user-dialog" id="admin-edit-user-dialog" aria-labelledby="edit-user-title">
+  <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+  <h2 id="edit-user-title">Edit platform user</h2>
+  <form method="post" action="{{ url_for('admin_users') }}" class="admin-user-form">
+    <input type="hidden" name="action" value="edit"><input type="hidden" name="user_id" id="edit-user-id">
+    <label>Full name<input name="full_name" id="edit-user-name" maxlength="120" required></label><label>Email<input name="email" id="edit-user-email" type="email" required></label>
+    <label>Role<select name="role" id="edit-user-role" required>{% for role in roles %}<option value="{{ role }}">{{ role|replace('_', ' ')|title }}</option>{% endfor %}</select></label>
+    <label>Curriculum<select name="curriculum" id="edit-user-curriculum"><option value="">Not set</option><option>Cambridge International</option><option>Kenya CBC</option><option>CAMBRIDGE_IGCSE</option><option>KENYA_CBC</option></select></label>
+    <label>Grade / Stage<input name="grade_level" id="edit-user-grade" maxlength="80"></label>
+    <label>Replacement password <small>Optional; minimum 8 characters</small><input name="password" type="password" minlength="8"></label>
+    <label class="check-row"><input type="checkbox" name="exam_centre_access" id="edit-user-exam"> Exam-centre access</label><label class="check-row"><input type="checkbox" name="is_active" id="edit-user-active"> Active account</label>
+    <button class="button button-green">Save changes</button>
+  </form>
+</dialog>
+{% endblock %}

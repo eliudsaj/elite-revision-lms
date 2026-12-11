@@ -1,0 +1,8 @@
+<nav class="admin-navigation" aria-label="Admin navigation">
+  <a href="{{ url_for('admin_dashboard') }}" class="{{ 'active' if request.endpoint == 'admin_dashboard' else '' }}">Dashboard</a>
+  <a href="{{ url_for('admin_users') }}" class="{{ 'active' if request.endpoint == 'admin_users' else '' }}">Users</a>
+  <a href="{{ url_for('admin_courses') }}" class="{{ 'active' if request.endpoint == 'admin_courses' else '' }}">Courses</a>
+  <a href="{{ url_for('admin_tutors') }}" class="{{ 'active' if request.endpoint == 'admin_tutors' else '' }}">Tutors{% if admin_counts.unverified_tutors %}<span>{{ admin_counts.unverified_tutors }}</span>{% endif %}</a>
+  <a href="{{ url_for('admin_payments') }}" class="{{ 'active' if request.endpoint == 'admin_payments' else '' }}">Payments{% if admin_counts.pending_payments %}<span>{{ admin_counts.pending_payments }}</span>{% endif %}</a>
+  <a href="{{ url_for('admin_approvals') }}" class="{{ 'active' if request.endpoint == 'admin_approvals' else '' }}">Approvals{% if admin_counts.pending_school_approvals or admin_counts.pending_payouts %}<span>{{ admin_counts.pending_school_approvals + admin_counts.pending_payouts }}</span>{% endif %}</a>
+</nav>

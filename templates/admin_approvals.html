@@ -1,9 +1,27 @@
-{% extends "base.html" %}
+{% extends "admin_base.html" %}
 {% block title %}School and tutor approvals{% endblock %}
-{% block content %}
-<section class="builder-page">
-  <header class="builder-heading"><div><span class="eyebrow dark-eyebrow">PLATFORM OPERATIONS</span><h1>School & tutor approvals</h1><p>Review submitted school payments and educator payout requests.</p></div></header>
-  <section class="panel"><div class="panel-heading"><div><h2>School subscription payments</h2><p>Verify M-Pesa receipts or card checkout completion before activating a school tier.</p></div></div>{% for payment in school_payments %}<article class="payment-review-card"><div><h2>{{ payment.school.name }} · {{ payment.subscription_tier }} · {{ payment.billing_period|title }}</h2><p>{{ payment.method }} · ${{ payment.amount_usd }} USD / KES {{ payment.amount_kes }} · {{ payment.status|replace('_', ' ')|capitalize }}</p><div class="credentials-grid"><div><small>School code</small><strong>{{ payment.school.code }}</strong></div><div><small>Transaction code</small><strong>{{ payment.transaction_code or 'Card checkout pending' }}</strong></div><div><small>Submitted</small><strong>{{ payment.created_at.strftime('%b %d, %Y %H:%M') }}</strong></div></div></div><form method="post" action="{{ url_for('approve_school_payment', payment_id=payment.id) }}"><button class="button button-green button-small">Approve & activate</button></form></article>{% else %}<p class="muted-copy">No school payment requests are waiting for review.</p>{% endfor %}</section>
-  <section class="panel"><div class="panel-heading"><div><h2>Tutor payout requests</h2><p>Mark payouts as paid after processing through the selected channel.</p></div></div>{% for payout in tutor_payouts %}<article class="payment-review-card"><div><h2>{{ payout.tutor.full_name }} · {{ payout.method }}</h2><p>{{ payout.destination }} · ${{ payout.amount_usd }} USD / KES {{ payout.amount_kes }}</p><small>{{ payout.requested_at.strftime('%b %d, %Y %H:%M') }}</small></div><form method="post" action="{{ url_for('approve_tutor_payout', payout_id=payout.id) }}"><button class="button button-green button-small">Mark as paid</button></form></article>{% else %}<p class="muted-copy">No tutor payouts are waiting for review.</p>{% endfor %}</section>
+{% block admin_content %}
+<section class="builder-page admin-page">
+  <header class="builder-heading"><div><span class="eyebrow dark-eyebrow">PLATFORM OPERATIONS</span><h1>School &amp; tutor approvals</h1><p>Review school payments and educator payout requests.</p></div></header>
+  <section class="panel"><div class="panel-heading"><h2>School subscription payments</h2></div>
+    {% for payment in school_payments %}
+    <article class="payment-review-card">
+      <div><h2>{{ payment.school.name }} · {{ payment.subscription_tier }} · {{ payment.billing_period|title }}</h2><p>{{ payment.method }} · ${{ payment.amount_usd }} USD / KES {{ payment.amount_kes }} · {{ payment.status|replace('_', ' ')|capitalize }}</p><div class="credentials-grid"><div><small>School code</small><strong>{{ payment.school.code }}</strong></div><div><small>Transaction code</small><strong>{{ payment.transaction_code or 'Card checkout pending' }}</strong></div><div><small>Notes</small><strong>{{ payment.admin_notes or '—' }}</strong></div></div></div>
+      <details><summary>Edit payment</summary><form method="post" action="{{ url_for('edit_school_payment', payment_id=payment.id) }}" class="builder-fields">
+        <label>Status<select name="status"><option value="pending" {{ 'selected' if payment.status == 'pending' else '' }}>Pending</option><option value="awaiting_checkout" {{ 'selected' if payment.status == 'awaiting_checkout' else '' }}>Awaiting checkout</option><option value="approved" {{ 'selected' if payment.status == 'approved' else '' }}>Approved</option><option value="rejected" {{ 'selected' if payment.status == 'rejected' else '' }}>Rejected</option><option value="refunded" {{ 'selected' if payment.status == 'refunded' else '' }}>Refunded</option></select></label>
+        <label>Currency<select name="currency"><option value="KES" {{ 'selected' if payment.amount_kes > 0 else '' }}>KES</option><option value="USD" {{ 'selected' if payment.amount_usd > 0 else '' }}>USD</option></select></label>
+        <label>Amount<input name="amount" type="number" min="0.01" step="0.01" value="{{ payment.amount_kes if payment.amount_kes > 0 else payment.amount_usd }}" required></label>
+        <label>Reference<input name="transaction_code" value="{{ payment.transaction_code or '' }}"></label>
+        <label>Admin notes<textarea name="admin_notes" rows="2">{{ payment.admin_notes }}</textarea></label>
+        <button class="button button-outline button-small">Save payment</button>
+      </form></details>
+      {% if payment.status in ['pending','awaiting_checkout'] %}<form method="post" action="{{ url_for('approve_school_payment', payment_id=payment.id) }}"><button class="button button-green button-small">Approve &amp; activate</button></form>{% endif %}
+      {% if current_user.role == 'system_admin' and payment.status != 'approved' %}<button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_school_payment', payment_id=payment.id) }}" data-confirm-message="Delete erroneous school payment {{ payment.id }}?">Delete record</button>{% endif %}
+    </article>
+    {% else %}<p class="muted-copy">No school payment requests are waiting for review.</p>{% endfor %}
+  </section>
+  <section class="panel"><div class="panel-heading"><h2>Tutor payout requests</h2></div>
+    {% for payout in tutor_payouts %}<article class="payment-review-card"><div><h2>{{ payout.tutor.full_name }} · {{ payout.method }}</h2><p>{{ payout.destination }} · ${{ payout.amount_usd }} USD / KES {{ payout.amount_kes }}</p><small>{{ payout.requested_at.strftime('%b %d, %Y %H:%M') }}</small></div><form method="post" action="{{ url_for('approve_tutor_payout', payout_id=payout.id) }}"><button class="button button-green button-small">Mark as paid</button></form></article>{% else %}<p class="muted-copy">No tutor payouts are waiting for review.</p>{% endfor %}
+  </section>
 </section>
 {% endblock %}
