@@ -912,7 +912,7 @@ def delete_material_file(file_path):
         try:
             current_app.config["R2_CLIENT"].delete_object(
                 Bucket=current_app.config["R2_BUCKET_NAME"],
-                Key=file_path,
+                Key=material_r2_key(file_path),
             )
         except ClientError as exc:
             error_code = exc.response.get("Error", {}).get("Code")
@@ -937,7 +937,7 @@ def serve_material_file(file_path, filename, mimetype):
             "get_object",
             Params={
                 "Bucket": current_app.config["R2_BUCKET_NAME"],
-                "Key": file_path,
+                "Key": material_r2_key(file_path),
                 "ResponseContentDisposition": (
                     f'attachment; filename="{safe_filename}"'
                 ),
@@ -952,6 +952,17 @@ def serve_material_file(file_path, filename, mimetype):
         as_attachment=True,
         download_name=filename,
     )
+
+
+def material_r2_key(file_path):
+    normalized_path = file_path.replace("\\", "/").lstrip("/")
+    for prefix in (
+        "static/uploads/materials/",
+        "uploads/materials/",
+    ):
+        if normalized_path.startswith(prefix):
+            return f"materials/{normalized_path[len(prefix):]}"
+    return normalized_path
 
 
 def create_app(test_config=None):

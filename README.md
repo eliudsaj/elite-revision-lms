@@ -59,6 +59,14 @@ export R2_BUCKET_NAME='your-materials-bucket'
 
 Render prompts for these values through `render.yaml` and keeps them out of Git. R2 is enabled only when all four values are non-empty. If they are absent, uploads continue to use `static/uploads/materials/` for local development and tests. Downloads remain authenticated: the app creates a short-lived presigned URL only after the existing learner/tutor access checks pass.
 
+To upload existing local tutor material files to R2 once, configure the four variables above and run:
+
+```bash
+python migrate_to_r2.py
+```
+
+The script uploads files under `materials/<filename>`, skips objects with the same byte size, and prints a final uploaded/skipped/failed summary. Existing database paths such as `uploads/materials/<filename>` remain compatible because `app.py` maps them to the matching R2 key.
+
 ## Accounts and roles
 
 - Learners, parents, and tutors can register at `/register`. Passwords are securely hashed.
