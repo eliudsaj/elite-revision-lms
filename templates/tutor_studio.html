@@ -39,7 +39,11 @@
       <article class="panel"><span>Material completions</span><strong>{{ earnings.completions }}</strong></article>
       <article class="panel"><span>Completed tuition sessions</span><strong>{{ earnings.sessions }}</strong></article>
       <article class="panel"><span>Content + tuition earned</span><strong>{{ earnings.earned_usd|money('USD') }}</strong><small>{{ earnings.earned_kes|money('KES') }}</small></article>
+      <article class="panel"><span>Direct resource sales (70%)</span><strong>{{ earnings.direct_usd|money('USD') }}</strong><small>{{ earnings.direct_kes|money('KES') }}</small></article>
     </div>
+    {% if earnings.direct_sales %}
+    <div class="studio-payout-history"><h3>Direct resource sales</h3>{% for sale in earnings.direct_sales %}<p><strong>{{ sale.resource.title }}</strong><span>{{ sale.amount_usd|money('USD') }} / {{ sale.amount_kes|money('KES') }} · {{ sale.status|title }}</span></p>{% endfor %}</div>
+    {% endif %}
     <div class="studio-payout-grid">
       <div class="studio-payout-balance"><span>AVAILABLE TO REQUEST</span><strong>{{ earnings.available_usd|money('USD') }}</strong><strong>{{ earnings.available_kes|money('KES') }}</strong><small>Payout destination can be M-Pesa, bank transfer or PayPal.</small></div>
       <form method="post" class="studio-payout-form">
@@ -92,7 +96,14 @@
           <small>When selected, the course curriculum, level and subject are inherited and your material appears in that lesson’s tabs.</small>
         </label>
         <label class="upload-wide">Short description<textarea name="description" rows="2" maxlength="500" placeholder="What will learners practise or understand?"></textarea></label>
-        <label class="upload-wide">Attach a file (PDF, DOC or DOCX)<input name="material_file" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
+        <label class="upload-wide">Attach a file (PDF, DOC, DOCX or ZIP)<input name="material_file" type="file" accept=".pdf,.doc,.docx,.zip,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip"></label>
+        <label>Access mode<select name="access_mode"><option value="free">Free</option><option value="subscription">Included with subscription</option><option value="paid_single">Paid one-time fee</option></select></label>
+        <label>Price (KES)<input name="price_kes" type="number" min="0" value="0"></label>
+        <label>Price (USD)<input name="price_usd" type="number" min="0" step="0.01" value="0"></label>
+        <label>Download cap<input name="max_downloads_per_purchase" type="number" min="0" value="5"><small>0 = unlimited</small></label>
+        <label class="upload-wide">Free preview PDF<input name="preview_file" type="file" accept=".pdf"></label>
+        <label class="check-row"><input type="checkbox" name="watermark_enabled" checked> Add buyer watermark to PDF downloads</label>
+        <p class="upload-wide"><strong>Paid resource earnings:</strong> You earn 70% of every paid sale. Subscription and paid resources are reviewed by an admin before publication.</p>
         <small class="upload-wide">Maximum 8 MB. A file is required for PDF Notes and Past Paper materials. Upload your own or appropriately licensed material.</small>
 
         <div class="upload-wide studio-type-fields" data-studio-type="study_notes">

@@ -8,6 +8,7 @@ import hashlib
 import click
 import boto3
 import requests
+from pypdf import PdfReader, PdfWriter
 from threading import Lock
 from functools import wraps
 from datetime import datetime, timedelta, timezone
@@ -32,6 +33,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from reportlab.pdfgen import canvas
 from sqlalchemy import UniqueConstraint, and_, inspect as sqlalchemy_inspect, or_, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
@@ -445,6 +447,48 @@ def normalize_kenyan_phone(phone):
     )
 
 
+def watermark_pdf(pdf_bytes, watermark_text):
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes))
+        writer = PdfWriter(clone_from=reader)
+        for page in writer.pages:
+            width = float(page.mediabox.width)
+            height = float(page.mediabox.height)
+            overlay_buffer = BytesIO()
+            overlay = canvas.Canvas(overlay_buffer, pagesize=(width, height))
+            overlay.saveState()
+            overlay.setFillColorRGB(0.25, 0.25, 0.25)
+            overlay.setFillAlpha(0.14)
+            overlay.setFont("Helvetica-Bold", 24)
+            overlay.translate(width / 2, height / 2)
+            overlay.rotate(35)
+            overlay.drawCentredString(0, 0, watermark_text)
+            overlay.restoreState()
+            overlay.setFillColorRGB(0.15, 0.15, 0.15)
+            overlay.setFont("Helvetica", 8)
+            overlay.drawString(18, 14, watermark_text)
+            overlay.save()
+            overlay_buffer.seek(0)
+            page.merge_page(PdfReader(overlay_buffer).pages[0])
+        output = BytesIO()
+        writer.write(output)
+        output.seek(0)
+        return output
+    except Exception as exc:
+        current_app.logger.warning(
+            "Unable to watermark PDF; streaming original bytes: %s", exc
+        )
+        return BytesIO(pdf_bytes)
+
+
+def resource_page_count(pdf_bytes):
+    try:
+        return len(PdfReader(BytesIO(pdf_bytes)).pages)
+    except Exception as exc:
+        current_app.logger.warning("Unable to read PDF page count: %s", exc)
+        return 0
+
+
 def billing_period_days(period):
     return {
         "monthly": 30,
@@ -837,6 +881,16 @@ class ResourceItem(db.Model):
     pdf_data = db.Column(db.LargeBinary)
     pdf_filename = db.Column(db.String(255))
     file_path = db.Column(db.String(500))
+    access_mode = db.Column(db.String(20), nullable=False, default="free")
+    price_kes = db.Column(db.Integer, nullable=False, default=0)
+    price_usd = db.Column(db.Numeric(8, 2), nullable=False, default=0)
+    tutor_share_pct = db.Column(db.Integer, nullable=False, default=70)
+    preview_r2_key = db.Column(db.String(500))
+    watermark_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    max_downloads_per_purchase = db.Column(db.Integer, nullable=False, default=5)
+    page_count = db.Column(db.Integer, nullable=False, default=0)
+    grade_level = db.Column(db.String(100))
+    sales_count = db.Column(db.Integer, nullable=False, default=0)
     is_published = db.Column(db.Boolean, nullable=False, default=False)
     is_free = db.Column(db.Boolean, nullable=False, default=True)
     view_count = db.Column(db.Integer, nullable=False, default=0)
@@ -846,9 +900,69 @@ class ResourceItem(db.Model):
     lesson = db.relationship("Lesson")
     author = db.relationship("User")
     usages = db.relationship("ResourceUsage", back_populates="resource", cascade="all, delete-orphan")
+    purchases = db.relationship(
+        "ResourcePurchase",
+        back_populates="resource",
+        cascade="all, delete-orphan",
+    )
     __table_args__ = (
         UniqueConstraint("course_id", "lesson_id", "resource_type", "title", name="uq_seed_resource_item"),
     )
+
+
+class ResourcePurchase(db.Model):
+    __tablename__ = "resource_purchases"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    resource_id = db.Column(
+        db.Integer, db.ForeignKey("resource_items.id"), nullable=False
+    )
+    billing_record_id = db.Column(
+        db.Integer, db.ForeignKey("payment_submissions.id"), nullable=False
+    )
+    amount_paid = db.Column(db.Numeric(10, 2), nullable=False)
+    currency = db.Column(db.String(3), nullable=False)
+    tutor_share_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    platform_fee_amount = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    download_count = db.Column(db.Integer, nullable=False, default=0)
+    max_downloads = db.Column(db.Integer, nullable=False, default=5)
+    last_downloaded_at = db.Column(db.DateTime)
+    purchased_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    user = db.relationship("User")
+    resource = db.relationship("ResourceItem", back_populates="purchases")
+    billing_record = db.relationship("PaymentSubmission")
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "resource_id", name="uq_resource_purchase_user_resource"
+        ),
+    )
+
+
+class ResourceSaleLedger(db.Model):
+    __tablename__ = "resource_sale_ledgers"
+    id = db.Column(db.Integer, primary_key=True)
+    resource_id = db.Column(
+        db.Integer, db.ForeignKey("resource_items.id"), nullable=False
+    )
+    tutor_id = db.Column(db.Integer, db.ForeignKey("tutors.id"), nullable=False)
+    buyer_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    purchase_id = db.Column(
+        db.Integer, db.ForeignKey("resource_purchases.id"), nullable=False, unique=True
+    )
+    amount_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    amount_usd = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    platform_fee_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    platform_fee_usd = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    status = db.Column(db.String(20), nullable=False, default="accrued")
+    created_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    resource = db.relationship("ResourceItem")
+    tutor = db.relationship("Tutor")
+    buyer = db.relationship("User")
+    purchase = db.relationship("ResourcePurchase")
 
 
 class ResourceUsage(db.Model):
@@ -1059,6 +1173,78 @@ def activate_school_subscription(payment):
     )
 
 
+def fulfill_resource_purchase(payment):
+    match = re.fullmatch(
+        r"ER-RES-(\d+)-(\d+)-[A-Z0-9]+",
+        payment.api_ref or "",
+    )
+    if match is None:
+        return False
+    resource_id, buyer_id = (int(value) for value in match.groups())
+    if buyer_id != payment.student_id:
+        raise RuntimeError("Resource payment buyer does not match the billing record.")
+    resource = db.session.get(ResourceItem, resource_id)
+    if resource is None or resource.access_mode != "paid_single":
+        raise RuntimeError("The paid resource is no longer available.")
+    purchase = ResourcePurchase.query.filter_by(
+        user_id=buyer_id,
+        resource_id=resource.id,
+    ).first()
+    if purchase is not None:
+        return False
+
+    amount_paid = (
+        payment.amount_kes
+        if payment.currency == "KES"
+        else payment.amount_usd
+    )
+    amount_paid = Decimal(str(amount_paid))
+    author = db.session.get(User, resource.author_id)
+    tutor = (
+        Tutor.query.filter_by(user_id=author.id, verified=True).first()
+        if author and author.role == "tutor"
+        else None
+    )
+    share_pct = (
+        Decimal(str(resource.tutor_share_pct))
+        if tutor and resource.tutor_share_pct > 0
+        else Decimal("0")
+    )
+    tutor_share = (amount_paid * share_pct / Decimal("100")).quantize(
+        Decimal("0.01")
+    )
+    platform_fee = (amount_paid - tutor_share).quantize(Decimal("0.01"))
+    purchase = ResourcePurchase(
+        user_id=buyer_id,
+        resource_id=resource.id,
+        billing_record_id=payment.id,
+        amount_paid=amount_paid,
+        currency=payment.currency,
+        tutor_share_amount=tutor_share,
+        platform_fee_amount=platform_fee,
+        max_downloads=resource.max_downloads_per_purchase,
+    )
+    db.session.add(purchase)
+    db.session.flush()
+    resource.sales_count += 1
+    if tutor:
+        db.session.add(ResourceSaleLedger(
+            resource_id=resource.id,
+            tutor_id=tutor.id,
+            buyer_id=buyer_id,
+            purchase_id=purchase.id,
+            amount_kes=tutor_share if payment.currency == "KES" else Decimal("0"),
+            amount_usd=tutor_share if payment.currency == "USD" else Decimal("0"),
+            platform_fee_kes=(
+                platform_fee if payment.currency == "KES" else Decimal("0")
+            ),
+            platform_fee_usd=(
+                platform_fee if payment.currency == "USD" else Decimal("0")
+            ),
+        ))
+    return True
+
+
 def intasend_api_configured():
     return bool(
         current_app.config.get("INTASEND_PUBLISHABLE_KEY")
@@ -1108,14 +1294,16 @@ def initiate_intasend_mpesa(api_ref, phone_number, amount, narrative):
     }
 
 
-def initiate_intasend_card(api_ref, amount, narrative, redirect_url):
+def initiate_intasend_card(
+    api_ref, amount, narrative, redirect_url, currency="KES"
+):
     response = requests.post(
         "https://api.intasend.com/api/v1/payment/initiate/",
         headers=intasend_headers(),
         json={
             "api_ref": api_ref,
             "amount": str(amount),
-            "currency": "KES",
+            "currency": currency,
             "narrative": narrative,
             "redirect_url": redirect_url,
             "test_mode": current_app.config["INTASEND_TEST_MODE"],
@@ -1176,6 +1364,66 @@ def save_material_file(uploaded):
         absolute_path, current_app.static_folder
     ).replace(os.sep, "/")
     return relative_path, original_name[:255]
+
+
+def save_resource_file(uploaded):
+    original_name = secure_filename(uploaded.filename or "")
+    extension = os.path.splitext(original_name)[1].lower()
+    allowed_signatures = {
+        ".pdf": lambda data: data.startswith(b"%PDF-"),
+        ".doc": lambda data: data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+        ".docx": lambda data: data.startswith(b"PK\x03\x04"),
+        ".zip": lambda data: data.startswith(b"PK\x03\x04"),
+    }
+    if not original_name or extension not in allowed_signatures:
+        raise ValueError("Choose a PDF, DOC, DOCX or ZIP resource.")
+    data = uploaded.read(current_app.config["MATERIAL_UPLOAD_MAX_BYTES"] + 1)
+    if len(data) > current_app.config["MATERIAL_UPLOAD_MAX_BYTES"]:
+        raise ValueError("The resource must be no larger than 8 MB.")
+    if not data or not allowed_signatures[extension](data):
+        raise ValueError("The uploaded resource does not match its file type.")
+
+    stored_name = f"{secrets.token_hex(16)}_{original_name[:180]}"
+    mimetype = mimetypes.guess_type(original_name)[0] or "application/octet-stream"
+    if current_app.config["R2_ENABLED"]:
+        object_key = f"materials/{stored_name}"
+        current_app.config["R2_CLIENT"].put_object(
+            Bucket=current_app.config["R2_BUCKET_NAME"],
+            Key=object_key,
+            Body=BytesIO(data),
+            ContentType=mimetype,
+            ContentDisposition=f'attachment; filename="{original_name}"',
+        )
+        return object_key, original_name[:255]
+
+    upload_folder = current_app.config["MATERIAL_UPLOAD_FOLDER"]
+    os.makedirs(upload_folder, exist_ok=True)
+    absolute_path = os.path.join(upload_folder, stored_name)
+    with open(absolute_path, "xb") as destination:
+        destination.write(data)
+    relative_path = os.path.relpath(
+        absolute_path, current_app.static_folder
+    ).replace(os.sep, "/")
+    return relative_path, original_name[:255]
+
+
+def fetch_resource_bytes(file_path):
+    if current_app.config["R2_ENABLED"]:
+        response = current_app.config["R2_CLIENT"].get_object(
+            Bucket=current_app.config["R2_BUCKET_NAME"],
+            Key=material_r2_key(file_path),
+        )
+        return response["Body"].read()
+    upload_root = os.path.realpath(
+        current_app.config["MATERIAL_UPLOAD_FOLDER"]
+    )
+    absolute_path = os.path.realpath(
+        os.path.join(current_app.static_folder, file_path)
+    )
+    if os.path.commonpath((upload_root, absolute_path)) != upload_root:
+        raise ValueError("Refusing to read a material file outside the upload directory.")
+    with open(absolute_path, "rb") as source:
+        return source.read()
 
 
 def delete_material_file(file_path):
@@ -1376,6 +1624,9 @@ def create_app(test_config=None):
         PAYPAL_ME_URL=os.environ.get("PAYPAL_ME_URL", ""),
         CONTENT_ROYALTY_USD=Decimal(os.environ.get("CONTENT_ROYALTY_USD", "0.05")),
         CONTENT_ROYALTY_KES=Decimal(os.environ.get("CONTENT_ROYALTY_KES", "6")),
+        RESOURCE_TUTOR_SHARE_PCT=int(
+            os.environ.get("RESOURCE_TUTOR_SHARE_PCT", "70")
+        ),
         R2_ACCOUNT_ID=os.environ.get("R2_ACCOUNT_ID", "").strip(),
         R2_ACCESS_KEY_ID=os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
         R2_SECRET_ACCESS_KEY=os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
@@ -1642,14 +1893,34 @@ def create_app(test_config=None):
         )
 
     def resource_visible_to_user(resource):
-        return (
-            resource.is_free
-            or (
-                current_user.is_authenticated
-                and resource.author_id == current_user.id
-            )
-            or has_full_library_access(current_user)
-        )
+        access_mode = resource.access_mode
+        if access_mode == "free" and not resource.is_free:
+            access_mode = "subscription"
+        if access_mode == "free":
+            return True
+        if not current_user.is_authenticated:
+            return False
+        if (
+            current_user.role in {"admin", "system_admin"}
+            or resource.author_id == current_user.id
+        ):
+            return True
+        if access_mode == "subscription":
+            return has_full_library_access(current_user)
+        if access_mode == "paid_single":
+            return resource_purchase_for_user(resource) is not None
+        return False
+
+    def resource_purchase_for_user(resource):
+        if not current_user.is_authenticated:
+            return None
+        user_ids = [current_user.id]
+        if current_user.role == "parent":
+            user_ids.extend(child.id for child in current_user.children)
+        return ResourcePurchase.query.filter(
+            ResourcePurchase.resource_id == resource.id,
+            ResourcePurchase.user_id.in_(user_ids),
+        ).first()
 
     @app.get("/resources")
     def resource_library():
@@ -1657,6 +1928,8 @@ def create_app(test_config=None):
         level = request.args.get("level", "")
         subject = request.args.get("subject", "")
         resource_type = request.args.get("type", "")
+        search = request.args.get("search", "").strip()
+        access_mode = request.args.get("access", "")
         if curriculum and curriculum not in CURRICULUM_TAXONOMY:
             abort(400)
         if resource_type and resource_type not in RESOURCE_TYPES:
@@ -1671,6 +1944,11 @@ def create_app(test_config=None):
             if subject not in valid_subjects:
                 abort(400)
         query = ResourceItem.query.filter_by(is_published=True)
+        if search:
+            query = query.filter(or_(
+                ResourceItem.title.ilike(f"%{search}%"),
+                ResourceItem.description.ilike(f"%{search}%"),
+            ))
         if curriculum:
             query = query.filter_by(curriculum=curriculum)
         if level:
@@ -1679,6 +1957,25 @@ def create_app(test_config=None):
             query = query.filter_by(subject=subject)
         if resource_type:
             query = query.filter_by(resource_type=resource_type)
+        if access_mode == "free":
+            query = query.filter(
+                or_(
+                    ResourceItem.access_mode == "free",
+                    ResourceItem.is_free.is_(True),
+                )
+            )
+        elif access_mode == "subscription":
+            query = query.filter(
+                or_(
+                    ResourceItem.access_mode == "subscription",
+                    and_(
+                        ResourceItem.access_mode == "free",
+                        ResourceItem.is_free.is_(False),
+                    ),
+                )
+            )
+        elif access_mode == "paid":
+            query = query.filter_by(access_mode="paid_single")
         pagination = query.order_by(
             ResourceItem.is_free.desc(), ResourceItem.curriculum,
             ResourceItem.level, ResourceItem.subject, ResourceItem.title,
@@ -1696,6 +1993,8 @@ def create_app(test_config=None):
             level=level,
             subject=subject,
             resource_type=resource_type,
+            search=search,
+            access_mode=access_mode,
             levels=levels,
             subjects=subjects,
             resource_types=RESOURCE_TYPES,
@@ -1709,6 +2008,7 @@ def create_app(test_config=None):
         if resource is None or not resource.is_published:
             abort(404)
         unlocked = resource_visible_to_user(resource)
+        purchase = resource_purchase_for_user(resource)
         if unlocked:
             resource.view_count += 1
             db.session.commit()
@@ -1716,6 +2016,7 @@ def create_app(test_config=None):
             "resource_detail.html",
             resource=resource,
             unlocked=unlocked,
+            purchase=purchase,
             practice_result=session.pop(f"resource_practice_{resource.id}", None),
             video_embed_url=(
                 resource.video_url
@@ -1785,24 +2086,216 @@ def create_app(test_config=None):
         resource = db.session.get(ResourceItem, resource_id)
         if resource is None or not resource.is_published:
             abort(404)
-        if resource.file_path:
-            if not current_user.is_authenticated:
-                return redirect(url_for("login", next=request.url))
-            return redirect(url_for("download_material", resource_id=resource.id))
         if not resource_visible_to_user(resource):
             flash("Upgrade to unlock the complete downloadable revision pack.", "info")
             return redirect(url_for("pricing"))
-        if resource.pdf_data:
+        if (
+            resource.access_mode == "free"
+            and not current_user.is_authenticated
+            and resource.watermark_enabled
+        ):
+            return redirect(url_for("login", next=request.url))
+        purchase = resource_purchase_for_user(resource)
+        if (
+            resource.access_mode == "paid_single"
+            and purchase
+            and purchase.max_downloads > 0
+            and purchase.download_count >= purchase.max_downloads
+        ):
+            abort(
+                403,
+                description=(
+                    f"Download limit ({purchase.max_downloads}/"
+                    f"{purchase.max_downloads}) reached. Contact support "
+                    "if you switched devices."
+                ),
+            )
+
+        filename = resource.pdf_filename or secure_filename(f"{resource.title}.pdf")
+        mimetype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        if resource.file_path:
+            if (
+                mimetype != "application/pdf"
+                or not resource.watermark_enabled
+            ):
+                return serve_material_file(resource.file_path, filename, mimetype)
+            pdf_bytes = fetch_resource_bytes(resource.file_path)
+        elif resource.pdf_data:
             pdf_bytes = resource.pdf_data
         elif resource.lesson and resource.course:
             pdf_bytes = build_lesson_pdf(resource.lesson, resource.course)
         else:
             pdf_bytes = build_resource_pdf(resource)
-        filename = resource.pdf_filename or secure_filename(f"{resource.title}.pdf")
-        return send_file(
-            BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True,
+
+        if resource.watermark_enabled:
+            next_count = purchase.download_count + 1 if purchase else 1
+            max_downloads = purchase.max_downloads if purchase else 5
+            licensed_user = purchase.user if purchase else current_user
+            watermark_text = (
+                f"Licensed to {licensed_user.full_name} ({licensed_user.email}) "
+                f"• Ref #{purchase.id if purchase else 'FREE'} "
+                f"• Download {next_count}/{max_downloads} • Elite Revision"
+            )
+            pdf_stream = watermark_pdf(pdf_bytes, watermark_text)
+        else:
+            pdf_stream = BytesIO(pdf_bytes)
+
+        if purchase:
+            purchase.download_count += 1
+            purchase.last_downloaded_at = datetime.now(timezone.utc)
+            db.session.commit()
+        response = send_file(
+            pdf_stream,
+            mimetype="application/pdf",
+            as_attachment=True,
             download_name=filename,
         )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/resources/<int:resource_id>/preview")
+    def resource_preview(resource_id):
+        resource = db.session.get(ResourceItem, resource_id)
+        if resource is None or not resource.is_published:
+            abort(404)
+        if not resource.preview_r2_key:
+            abort(404)
+        filename = (
+            resource.pdf_filename
+            or secure_filename(f"{resource.title}-preview.pdf")
+        )
+        return serve_material_file(
+            resource.preview_r2_key,
+            filename,
+            "application/pdf",
+        )
+
+    @app.post("/resources/<int:resource_id>/checkout")
+    @login_required
+    @csrf_protected
+    def resource_checkout(resource_id):
+        resource = db.session.get(ResourceItem, resource_id)
+        if (
+            resource is None
+            or not resource.is_published
+            or resource.access_mode != "paid_single"
+        ):
+            abort(404)
+        buyer = current_user
+        if current_user.role == "parent":
+            buyer = User.query.filter_by(
+                id=request.form.get("student_id", type=int),
+                parent_id=current_user.id,
+                role="student",
+            ).first()
+            if buyer is None:
+                return jsonify({"error": "Choose a linked learner."}), 400
+        if current_user.role not in {
+            "student", "parent", "tutor", "school_teacher"
+        }:
+            abort(403)
+        if ResourcePurchase.query.filter_by(
+            user_id=buyer.id, resource_id=resource.id
+        ).first():
+            return jsonify({"error": "This resource is already purchased."}), 409
+
+        method = request.form.get("method", "")
+        currency = request.form.get("currency", "KES").upper()
+        if method not in {"mpesa", "card"} or currency not in {"KES", "USD"}:
+            return jsonify({"error": "Choose M-Pesa or card and KES/USD."}), 400
+        if method == "mpesa" and currency != "KES":
+            return jsonify({"error": "M-Pesa payments must use KES."}), 400
+        amount_kes = Decimal(str(resource.price_kes or 0))
+        amount_usd = Decimal(str(resource.price_usd or 0))
+        if (
+            (currency == "KES" and amount_kes <= 0)
+            or (currency == "USD" and amount_usd <= 0)
+        ):
+            return jsonify({"error": "This resource has no price in that currency."}), 400
+        phone_number = None
+        if method == "mpesa":
+            try:
+                phone_number = normalize_kenyan_phone(
+                    request.form.get("phone_number", "")
+                )
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+
+        api_ref = (
+            f"ER-RES-{resource.id}-{buyer.id}-"
+            f"{secrets.token_hex(3).upper()}"
+        )
+        while PaymentSubmission.query.filter_by(api_ref=api_ref).first():
+            api_ref = (
+                f"ER-RES-{resource.id}-{buyer.id}-"
+                f"{secrets.token_hex(3).upper()}"
+            )
+        payment = PaymentSubmission(
+            student_id=buyer.id,
+            plan_key="resource",
+            plan_name=resource.title,
+            amount_usd=amount_usd,
+            amount_kes=amount_kes,
+            currency=currency,
+            payment_method="M-Pesa" if method == "mpesa" else "Card",
+            provider="intasend_mpesa" if method == "mpesa" else "intasend_card",
+            api_ref=api_ref,
+            phone_number=phone_number,
+            billing_period="one_time",
+            status="pending",
+        )
+        db.session.add(payment)
+        db.session.commit()
+
+        if not intasend_api_configured():
+            checkout_url = current_app.config.get("INTASEND_PAYMENT_LINK")
+            if not checkout_url:
+                payment.status = "failed"
+                payment.failed_reason = "IntaSend is not configured."
+                db.session.commit()
+                return jsonify({"error": payment.failed_reason}), 503
+            payment.checkout_url = checkout_url
+            db.session.commit()
+            return jsonify({
+                "api_ref": api_ref,
+                "status": "pending",
+                "redirect_url": checkout_url,
+            })
+
+        try:
+            amount = amount_kes if currency == "KES" else amount_usd
+            if method == "mpesa":
+                gateway = initiate_intasend_mpesa(
+                    api_ref,
+                    phone_number,
+                    amount_kes,
+                    f"Elite Revision resource - {resource.title}",
+                )
+            else:
+                gateway = initiate_intasend_card(
+                    api_ref,
+                    amount,
+                    f"Elite Revision resource - {resource.title}",
+                    url_for("resource_detail", resource_id=resource.id, _external=True),
+                    currency,
+                )
+        except (requests.RequestException, ValueError) as exc:
+            payment.status = "failed"
+            payment.failed_reason = str(exc)
+            db.session.commit()
+            return jsonify({"error": str(exc)}), 502
+        payment.invoice_id = gateway["invoice_id"]
+        payment.checkout_request_id = gateway.get("checkout_request_id")
+        payment.checkout_url = gateway.get("checkout_url")
+        db.session.commit()
+        response = {
+            "api_ref": api_ref,
+            "invoice_id": payment.invoice_id,
+            "status": "pending",
+        }
+        if payment.checkout_url:
+            response["redirect_url"] = payment.checkout_url
+        return jsonify(response)
 
     @app.get("/materials/<int:resource_id>/download")
     @login_required
@@ -2004,7 +2497,9 @@ def create_app(test_config=None):
             practice_json = None
             file_path = None
             pdf_filename = None
+            preview_r2_key = None
             uploaded = request.files.get("material_file") or request.files.get("pdf_file")
+            preview_upload = request.files.get("preview_file")
 
             if resource_type == "study_notes":
                 notes = request.form.get("notes_html", "").strip()
@@ -2057,10 +2552,38 @@ def create_app(test_config=None):
 
             if uploaded and uploaded.filename:
                 try:
-                    file_path, pdf_filename = save_material_file(uploaded)
+                    file_path, pdf_filename = save_resource_file(uploaded)
                 except ValueError as exc:
                     flash(str(exc), "error")
                     return redirect(url_for("tutor_studio"))
+            if preview_upload and preview_upload.filename:
+                try:
+                    preview_r2_key, _ = save_material_file(preview_upload)
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("tutor_studio"))
+
+            access_mode = request.form.get("access_mode", "free")
+            if access_mode not in {"free", "subscription", "paid_single"}:
+                flash("Choose a valid resource access mode.", "error")
+                return redirect(url_for("tutor_studio"))
+            try:
+                price_kes = int(request.form.get("price_kes", "0") or 0)
+                price_usd = Decimal(request.form.get("price_usd", "0") or 0)
+                max_downloads = int(
+                    request.form.get("max_downloads_per_purchase", "5") or 5
+                )
+                if (
+                    price_kes < 0
+                    or price_usd < 0
+                    or max_downloads < 0
+                    or access_mode == "paid_single"
+                    and not (price_kes or price_usd)
+                ):
+                    raise InvalidOperation
+            except (InvalidOperation, ValueError):
+                flash("Enter valid resource prices and download limits.", "error")
+                return redirect(url_for("tutor_studio"))
 
             item = ResourceItem(
                 author_id=current_user.id,
@@ -2075,8 +2598,22 @@ def create_app(test_config=None):
                 practice_json=practice_json,
                 file_path=file_path,
                 pdf_filename=pdf_filename,
-                is_free=request.form.get("is_free") == "on",
-                is_published=True,
+                preview_r2_key=preview_r2_key,
+                access_mode=access_mode,
+                price_kes=price_kes,
+                price_usd=price_usd,
+                tutor_share_pct=current_app.config["RESOURCE_TUTOR_SHARE_PCT"],
+                watermark_enabled=request.form.get("watermark_enabled") == "on",
+                max_downloads_per_purchase=max_downloads,
+                page_count=(
+                    resource_page_count(fetch_resource_bytes(file_path))
+                    if file_path
+                    and mimetypes.guess_type(pdf_filename)[0] == "application/pdf"
+                    else 0
+                ),
+                grade_level=level[:100],
+                is_free=access_mode == "free",
+                is_published=access_mode == "free",
                 course_id=selected_lesson.course_id if selected_lesson else None,
                 lesson_id=selected_lesson.id if selected_lesson else None,
             )
@@ -2307,8 +2844,21 @@ def create_app(test_config=None):
             db.func.coalesce(db.func.sum(TutorPayout.amount_usd), 0),
             db.func.coalesce(db.func.sum(TutorPayout.amount_kes), 0),
         ).filter(TutorPayout.tutor_id == tutor.id).first()
+        direct_sales = ResourceSaleLedger.query.filter_by(
+            tutor_id=tutor.id
+        ).order_by(ResourceSaleLedger.created_at.desc()).all()
+        direct_usd = sum(
+            (Decimal(str(item.amount_usd)) for item in direct_sales),
+            Decimal("0"),
+        )
+        direct_kes = sum(
+            (Decimal(str(item.amount_kes)) for item in direct_sales),
+            Decimal("0"),
+        )
         total_usd = Decimal(str(completed_usage[0])) + booking_usd + group_usd
         total_kes = Decimal(str(completed_usage[1])) + booking_kes + group_kes
+        total_usd += direct_usd
+        total_kes += direct_kes
         return {
             "views": db.session.query(
                 db.func.coalesce(db.func.sum(ResourceItem.view_count), 0)
@@ -2321,6 +2871,9 @@ def create_app(test_config=None):
             "earned_kes": total_kes,
             "available_usd": max(Decimal("0"), total_usd - Decimal(str(payout_totals[0]))),
             "available_kes": max(Decimal("0"), total_kes - Decimal(str(payout_totals[1]))),
+            "direct_sales": direct_sales,
+            "direct_usd": direct_usd,
+            "direct_kes": direct_kes,
         }
 
     @app.post("/tutor/studio/bookings/<int:booking_id>/complete")
@@ -3960,6 +4513,205 @@ def create_app(test_config=None):
         flash(f"{course.title} was deleted.", "success")
         return redirect(url_for("admin_courses"))
 
+    @app.route("/admin/resources", methods=["GET", "POST"])
+    @roles_required("admin")
+    @csrf_protected
+    def admin_resources():
+        if request.method == "POST":
+            action = request.form.get("action", "")
+            if action == "reset_quota":
+                resource = db.session.get(
+                    ResourceItem, request.form.get("resource_id", type=int)
+                )
+                if resource is None:
+                    abort(404)
+                ResourcePurchase.query.filter_by(
+                    resource_id=resource.id
+                ).update(
+                    {ResourcePurchase.download_count: 0},
+                    synchronize_session=False,
+                )
+                db.session.commit()
+                flash("Download quotas were reset.", "success")
+                return redirect(url_for("admin_resources"))
+
+            if action == "delete":
+                resource = db.session.get(
+                    ResourceItem, request.form.get("resource_id", type=int)
+                )
+                if resource is None:
+                    abort(404)
+                file_path = resource.file_path
+                preview_path = resource.preview_r2_key
+                ResourceSaleLedger.query.filter_by(
+                    resource_id=resource.id
+                ).delete(synchronize_session=False)
+                ResourcePurchase.query.filter_by(
+                    resource_id=resource.id
+                ).delete(synchronize_session=False)
+                ResourceUsage.query.filter_by(
+                    resource_id=resource.id
+                ).delete(synchronize_session=False)
+                SchoolAssignment.query.filter_by(
+                    resource_id=resource.id
+                ).update(
+                    {SchoolAssignment.resource_id: None},
+                    synchronize_session=False,
+                )
+                db.session.delete(resource)
+                db.session.commit()
+                delete_material_file(file_path)
+                delete_material_file(preview_path)
+                flash("The resource was deleted.", "success")
+                return redirect(url_for("admin_resources"))
+
+            resource_id = request.form.get("resource_id", type=int)
+            resource = (
+                db.session.get(ResourceItem, resource_id)
+                if action == "edit" else None
+            )
+            if action == "edit" and resource is None:
+                abort(404)
+            title = request.form.get("title", "").strip()
+            curriculum = request.form.get("curriculum", "")
+            level = request.form.get("level", "").strip()
+            subject = request.form.get("subject", "").strip()
+            access_mode = request.form.get("access_mode", "")
+            try:
+                price_kes = int(request.form.get("price_kes", "0") or 0)
+                price_usd = Decimal(request.form.get("price_usd", "0") or 0)
+                tutor_share_pct = int(
+                    request.form.get("tutor_share_pct", "70") or 70
+                )
+                max_downloads = int(
+                    request.form.get("max_downloads_per_purchase", "5") or 5
+                )
+                if (
+                    not title or not level or not subject
+                    or curriculum not in {"Cambridge International", "Kenya CBC"}
+                    or access_mode not in {"free", "subscription", "paid_single"}
+                    or price_kes < 0
+                    or price_usd < 0
+                    or not 0 <= tutor_share_pct <= 100
+                    or max_downloads < 0
+                ):
+                    raise InvalidOperation
+            except (InvalidOperation, ValueError):
+                flash("Enter valid resource metadata and prices.", "error")
+                return redirect(url_for("admin_resources"))
+
+            uploaded = request.files.get("resource_file")
+            preview = request.files.get("preview_file")
+            if resource is None and (
+                not uploaded or not uploaded.filename
+            ):
+                flash("Upload the main resource file.", "error")
+                return redirect(url_for("admin_resources"))
+            old_file_path = resource.file_path if resource else None
+            old_preview_path = resource.preview_r2_key if resource else None
+            new_file_path = None
+            new_preview_path = None
+            try:
+                if uploaded and uploaded.filename:
+                    new_file_path, pdf_filename = save_resource_file(uploaded)
+                else:
+                    pdf_filename = resource.pdf_filename
+                if preview and preview.filename:
+                    new_preview_path, _ = save_material_file(preview)
+                if resource is None:
+                    resource = ResourceItem(
+                        author_id=current_user.id,
+                        resource_type="pdf_notes",
+                        is_free=access_mode == "free",
+                    )
+                    db.session.add(resource)
+                resource.title = title[:180]
+                resource.curriculum = curriculum
+                resource.level = level[:100]
+                resource.grade_level = level[:100]
+                resource.subject = subject[:100]
+                resource.description = request.form.get(
+                    "description", ""
+                ).strip()[:500]
+                resource.content_html = sanitize_rich_text(
+                    request.form.get("content_html", "")
+                )
+                resource.access_mode = access_mode
+                resource.price_kes = price_kes
+                resource.price_usd = price_usd
+                resource.tutor_share_pct = tutor_share_pct
+                resource.watermark_enabled = (
+                    request.form.get("watermark_enabled") == "on"
+                )
+                resource.max_downloads_per_purchase = max_downloads
+                resource.is_free = access_mode == "free"
+                resource.is_published = (
+                    request.form.get("is_published") == "on"
+                )
+                resource.resource_type = request.form.get(
+                    "resource_type", "pdf_notes"
+                )
+                if new_file_path:
+                    resource.file_path = new_file_path
+                    resource.pdf_filename = pdf_filename
+                    if mimetypes.guess_type(pdf_filename)[0] == "application/pdf":
+                        resource.page_count = resource_page_count(
+                            fetch_resource_bytes(new_file_path)
+                        )
+                if new_preview_path:
+                    resource.preview_r2_key = new_preview_path
+                db.session.commit()
+            except (ValueError, SQLAlchemyError) as exc:
+                db.session.rollback()
+                if new_file_path:
+                    delete_material_file(new_file_path)
+                if new_preview_path:
+                    delete_material_file(new_preview_path)
+                flash(str(exc), "error")
+                return redirect(url_for("admin_resources"))
+            if new_file_path and old_file_path:
+                delete_material_file(old_file_path)
+            if new_preview_path and old_preview_path:
+                delete_material_file(old_preview_path)
+            flash("Resource saved.", "success")
+            return redirect(url_for("admin_resources"))
+
+        resources = ResourceItem.query.order_by(
+            ResourceItem.created_at.desc()
+        ).all()
+        purchase_totals = {}
+        for resource in resources:
+            purchases = ResourcePurchase.query.filter_by(
+                resource_id=resource.id
+            ).all()
+            purchase_totals[resource.id] = {
+                "sales": len(purchases),
+                "downloads": sum(item.download_count for item in purchases),
+                "gross_kes": sum(
+                    (item.amount_paid for item in purchases if item.currency == "KES"),
+                    Decimal("0"),
+                ),
+                "gross_usd": sum(
+                    (item.amount_paid for item in purchases if item.currency == "USD"),
+                    Decimal("0"),
+                ),
+                "tutor_kes": sum(
+                    (item.tutor_share_amount for item in purchases if item.currency == "KES"),
+                    Decimal("0"),
+                ),
+                "tutor_usd": sum(
+                    (item.tutor_share_amount for item in purchases if item.currency == "USD"),
+                    Decimal("0"),
+                ),
+            }
+        return render_template(
+            "admin_resources.html",
+            resources=resources,
+            purchase_totals=purchase_totals,
+            taxonomy=CURRICULUM_TAXONOMY,
+            resource_types=RESOURCE_TYPES,
+        )
+
     @app.route("/tutor/materials", methods=["GET", "POST"])
     @roles_required("tutor", "admin")
     def tutor_materials():
@@ -4898,6 +5650,7 @@ def create_app(test_config=None):
                     amount_kes,
                     f"Elite Revision - {plan['name']}",
                     url_for("parent_report", _external=True),
+                    "KES",
                 )
         except (requests.RequestException, ValueError) as exc:
             payment.status = "failed"
@@ -4998,6 +5751,7 @@ def create_app(test_config=None):
                     amount_kes,
                     f"Elite Revision - {tier_name}",
                     url_for("schools", _external=True),
+                    "KES",
                 )
         except (requests.RequestException, ValueError) as exc:
             payment.status = "failed"
@@ -5034,6 +5788,9 @@ def create_app(test_config=None):
             ) or (
                 current_user.role == "parent"
                 and payment.student.parent_id == current_user.id
+            ) or (
+                current_user.role in {"tutor", "school_teacher"}
+                and payment.student_id == current_user.id
             )
         else:
             authorized = authorized or (
@@ -5149,7 +5906,11 @@ def create_app(test_config=None):
             payment.failed_reason = None
             if receipt:
                 payment.transaction_code = str(receipt)
-            if isinstance(payment, PaymentSubmission):
+            if isinstance(payment, PaymentSubmission) and (
+                payment.api_ref or ""
+            ).startswith("ER-RES-"):
+                fulfill_resource_purchase(payment)
+            elif isinstance(payment, PaymentSubmission):
                 activate_parent_subscription(payment)
             else:
                 activate_school_subscription(payment)
@@ -5433,6 +6194,9 @@ def create_app(test_config=None):
         attempts = ExamAttempt.query.filter_by(student_id=current_user.id).order_by(
             ExamAttempt.completed_at.desc()
         ).limit(10).all()
+        purchases = ResourcePurchase.query.filter_by(
+            user_id=current_user.id
+        ).order_by(ResourcePurchase.purchased_at.desc()).all()
         return render_template(
             "dashboard.html",
             learner=current_user,
@@ -5443,6 +6207,7 @@ def create_app(test_config=None):
             subject=subject,
             resource_types=RESOURCE_TYPES,
             attempts=attempts,
+            purchases=purchases,
         )
 
     @app.post("/course/<int:course_id>/enroll")
@@ -5665,6 +6430,9 @@ def create_app(test_config=None):
             child_reports.append({
                 "user": child, "average": avg, "completed": completed,
                 "attempts": attempts, "subjects": subjects, "subscription": subscription,
+                "purchases": ResourcePurchase.query.filter_by(
+                    user_id=child.id
+                ).order_by(ResourcePurchase.purchased_at.desc()).all(),
             })
         return render_template("parent.html", child_reports=child_reports)
 
@@ -5774,6 +6542,16 @@ def create_app(test_config=None):
             "resource_items": {
                 "practice_json": "JSON",
                 "file_path": "VARCHAR(500)",
+                "access_mode": "VARCHAR(20) NOT NULL DEFAULT 'free'",
+                "price_kes": "INTEGER NOT NULL DEFAULT 0",
+                "price_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
+                "tutor_share_pct": "INTEGER NOT NULL DEFAULT 70",
+                "preview_r2_key": "VARCHAR(500)",
+                "watermark_enabled": "BOOLEAN NOT NULL DEFAULT TRUE",
+                "max_downloads_per_purchase": "INTEGER NOT NULL DEFAULT 5",
+                "page_count": "INTEGER NOT NULL DEFAULT 0",
+                "grade_level": "VARCHAR(100)",
+                "sales_count": "INTEGER NOT NULL DEFAULT 0",
             },
             "school_assignments": {
                 "questions_json": "JSON NOT NULL DEFAULT '[]'",
@@ -5783,6 +6561,31 @@ def create_app(test_config=None):
                 "class_id": "INTEGER REFERENCES school_classes(id)",
                 "learner_id": "INTEGER REFERENCES users(id)",
                 "joined_at": "DATETIME",
+            },
+            "resource_purchases": {
+                "user_id": "INTEGER REFERENCES users(id)",
+                "resource_id": "INTEGER REFERENCES resource_items(id)",
+                "billing_record_id": "INTEGER REFERENCES payment_submissions(id)",
+                "amount_paid": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "currency": "VARCHAR(3) NOT NULL DEFAULT 'KES'",
+                "tutor_share_amount": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "platform_fee_amount": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "download_count": "INTEGER NOT NULL DEFAULT 0",
+                "max_downloads": "INTEGER NOT NULL DEFAULT 5",
+                "last_downloaded_at": "DATETIME",
+                "purchased_at": "DATETIME",
+            },
+            "resource_sale_ledgers": {
+                "resource_id": "INTEGER REFERENCES resource_items(id)",
+                "tutor_id": "INTEGER REFERENCES tutors(id)",
+                "buyer_id": "INTEGER REFERENCES users(id)",
+                "purchase_id": "INTEGER REFERENCES resource_purchases(id)",
+                "amount_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "amount_usd": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "platform_fee_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "platform_fee_usd": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "status": "VARCHAR(20) NOT NULL DEFAULT 'accrued'",
+                "created_at": "DATETIME",
             },
         }
         with db.engine.begin() as connection:
@@ -5800,6 +6603,24 @@ def create_app(test_config=None):
             connection.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS ix_school_assignments_resource_id "
                 "ON school_assignments (resource_id)"
+            )
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_resource_purchase_user_resource "
+                "ON resource_purchases (user_id, resource_id)"
+            )
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_resource_sale_ledger_purchase "
+                "ON resource_sale_ledgers (purchase_id)"
+            )
+            connection.exec_driver_sql(
+                "UPDATE resource_items SET access_mode = 'subscription' "
+                "WHERE is_free = FALSE AND access_mode = 'free'"
+            )
+            connection.exec_driver_sql(
+                "UPDATE resource_items SET watermark_enabled = FALSE "
+                "WHERE is_free = TRUE"
             )
             for table in ("payment_submissions", "school_payments"):
                 for column in ("api_ref", "invoice_id", "checkout_request_id"):
@@ -6829,6 +7650,9 @@ def seed_resource_library_data():
             course_id=course_id,
             lesson_id=lesson_id,
             is_free=is_free,
+            access_mode="free" if is_free else "subscription",
+            watermark_enabled=not is_free,
+            grade_level=level,
             is_published=True,
             pdf_filename=pdf_filename,
         ))

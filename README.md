@@ -137,6 +137,12 @@ Parents and school administrators can initiate automatic M-Pesa STK Push or Inta
 
 Configure the IntaSend callback URL as `https://<your-domain>/webhooks/intasend`. The webhook verifies the challenge and optional HMAC signature, processes each `api_ref`/`invoice_id` once, and stores the raw payload for audit. `/admin/payments` retains manual review and re-verification fallback tools.
 
+### Digital resource storefront
+
+`/resources` supports free, subscription-included and paid one-time resource packs. Admins manage the catalogue at `/admin/resources`; verified tutors publish paid or subscription packs from `/tutor/studio`, where they remain pending until an administrator approves them. Paid resources use IntaSend M-Pesa STK Push or card checkout, create a `ResourcePurchase` after the signed webhook completes, and credit 70% of the sale to the verified tutor's earnings ledger (30% remains with the platform). Set `RESOURCE_TUTOR_SHARE_PCT=70` to change the default tutor share for new tutor resources.
+
+PDF downloads are watermarked in memory with the buyer's name, email, purchase reference and download count. Purchases default to five downloads; administrators can reset a buyer's quota from `/admin/resources`. The app streams R2 objects with short-lived presigned URLs for non-PDF/free files and reads R2/local PDF bytes only after authorization and quota checks succeed.
+
 Plans are configured in `app.py` in USD and KES. Configure payment providers and account credentials in the deployment environment, never in source control.
 
 ## Tests

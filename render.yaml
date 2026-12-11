@@ -48,3 +48,5 @@ services:
         value: "0.05"
       - key: CONTENT_ROYALTY_KES
         value: "6"
+      - key: RESOURCE_TUTOR_SHARE_PCT
+        value: "70"

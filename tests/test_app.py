@@ -17,6 +17,8 @@ from app import (
     Lesson,
     LessonProgress,
     ResourceItem,
+    ResourcePurchase,
+    ResourceSaleLedger,
     ResourceUsage,
     QuizQuestion,
     PaymentSubmission,
@@ -25,6 +27,7 @@ from app import (
     SchoolClass,
     SchoolPayment,
     Subscription,
+    watermark_pdf,
     normalize_kenyan_phone,
     Tutor,
     TutorReview,
@@ -38,6 +41,8 @@ from app import (
     seed_curriculum_data,
     seed_resource_library_data,
 )
+from pypdf import PdfReader
+from reportlab.pdfgen import canvas
 from seed_edtech_demo import seed_edtech_demo_data
 
 
@@ -1792,6 +1797,358 @@ def test_resource_library_free_previews_practice_and_upgrade_gates(client):
     download = client.get(f"/resources/{locked_id}/download")
     assert download.status_code == 302
     assert "/pricing" in download.location
+
+
+def test_paid_resource_checkout_webhook_purchase_watermark_and_quota(
+    client, monkeypatch
+):
+    monkeypatch.setenv("INTASEND_WEBHOOK_CHALLENGE", "resource-challenge")
+    client.application.config.update(
+        INTASEND_PUBLISHABLE_KEY="publishable",
+        INTASEND_SECRET_KEY="resource-secret",
+        INTASEND_WEBHOOK_CHALLENGE="resource-challenge",
+        INTASEND_TEST_MODE=True,
+    )
+
+    def fake_post(url, headers, json, timeout):
+        return type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "invoice_id": "INV-RESOURCE-001",
+                "checkout_request_id": "CHK-RESOURCE-001",
+            },
+        })()
+
+    monkeypatch.setattr(app_module.requests, "post", fake_post)
+
+    pdf_buffer = BytesIO()
+    pdf_canvas = canvas.Canvas(pdf_buffer)
+    pdf_canvas.drawString(72, 720, "Original paid resource")
+    pdf_canvas.save()
+    pdf_bytes = pdf_buffer.getvalue()
+    upload_folder = os.path.join(
+        client.application.static_folder, "uploads", "materials"
+    )
+    os.makedirs(upload_folder, exist_ok=True)
+    file_path = os.path.join(upload_folder, "paid-resource.pdf")
+    with open(file_path, "wb") as destination:
+        destination.write(pdf_bytes)
+
+    try:
+        with client.application.app_context():
+            tutor_user = User.query.filter_by(
+                email="tutor@eliterevision.test"
+            ).one()
+            resource = ResourceItem(
+                author_id=tutor_user.id,
+                curriculum="Kenya CBC",
+                level="Grade 8",
+                grade_level="Grade 8",
+                subject="Mathematics",
+                title="Paid Algebra Pack",
+                resource_type="pdf_notes",
+                description="A paid revision pack.",
+                content_html="<p>Algebra revision.</p>",
+                file_path="uploads/materials/paid-resource.pdf",
+                pdf_filename="paid-resource.pdf",
+                access_mode="paid_single",
+                price_kes=200,
+                price_usd=3,
+                tutor_share_pct=70,
+                watermark_enabled=True,
+                max_downloads_per_purchase=1,
+                page_count=1,
+                is_free=False,
+                is_published=True,
+            )
+            db.session.add(resource)
+            db.session.commit()
+            resource_id = resource.id
+
+        login(client)
+        checkout = client.post(
+            f"/resources/{resource_id}/checkout",
+            data={
+                "method": "mpesa",
+                "currency": "KES",
+                "phone_number": "0712345678",
+            },
+        )
+        assert checkout.status_code == 200
+        api_ref = checkout.get_json()["api_ref"]
+        with client.application.app_context():
+            payment = PaymentSubmission.query.filter_by(api_ref=api_ref).one()
+            assert payment.status == "pending"
+            assert payment.plan_key == "resource"
+
+        webhook = client.post(
+            "/webhooks/intasend",
+            json={
+                "challenge": "resource-challenge",
+                "api_ref": api_ref,
+                "invoice_id": "INV-RESOURCE-001",
+                "state": "COMPLETE",
+                "mpesa_reference": "RESOURCE123",
+            },
+        )
+        assert webhook.status_code == 200
+        with client.application.app_context():
+            purchase = ResourcePurchase.query.filter_by(
+                resource_id=resource_id
+            ).one()
+            resource = db.session.get(ResourceItem, resource_id)
+            ledger = ResourceSaleLedger.query.filter_by(
+                purchase_id=purchase.id
+            ).one()
+            assert purchase.amount_paid == 200
+            assert purchase.tutor_share_amount == 140
+            assert purchase.platform_fee_amount == 60
+            assert purchase.max_downloads == 1
+            assert resource.sales_count == 1
+            assert ledger.amount_kes == 140
+            assert ledger.platform_fee_kes == 60
+
+        second_webhook = client.post(
+            "/webhooks/intasend",
+            json={
+                "challenge": "resource-challenge",
+                "api_ref": api_ref,
+                "invoice_id": "INV-RESOURCE-001",
+                "state": "COMPLETE",
+                "mpesa_reference": "RESOURCE123",
+            },
+        )
+        assert second_webhook.get_json()["status"] == "already_processed"
+        with client.application.app_context():
+            assert ResourcePurchase.query.filter_by(
+                resource_id=resource_id
+            ).count() == 1
+            assert db.session.get(ResourceItem, resource_id).sales_count == 1
+
+        download = client.get(f"/resources/{resource_id}/download")
+        assert download.status_code == 200
+        assert download.mimetype == "application/pdf"
+        assert download.headers["Cache-Control"] == "no-store"
+        assert PdfReader(BytesIO(download.data)).pages
+        with client.application.app_context():
+            purchase = ResourcePurchase.query.filter_by(
+                resource_id=resource_id
+            ).one()
+            assert purchase.download_count == 1
+            assert purchase.last_downloaded_at is not None
+
+        exhausted = client.get(f"/resources/{resource_id}/download")
+        assert exhausted.status_code == 403
+        assert b"Download limit" in exhausted.data
+
+        watermarked = watermark_pdf(
+            pdf_bytes,
+            "Licensed to Test User • Ref #1 • Download 1/5 • Elite Revision",
+        )
+        assert PdfReader(watermarked).pages
+    finally:
+        if os.path.isfile(file_path):
+            os.remove(file_path)
+
+
+def test_admin_resource_manager_create_edit_reset_and_delete(client):
+    login(client, "admin@eliterevision.test")
+    pdf_buffer = BytesIO()
+    pdf_canvas = canvas.Canvas(pdf_buffer)
+    pdf_canvas.drawString(72, 720, "Admin resource")
+    pdf_canvas.save()
+    pdf_bytes = pdf_buffer.getvalue()
+
+    created = client.post(
+        "/admin/resources",
+        data={
+            "action": "create",
+            "title": "Admin Paid Algebra",
+            "resource_type": "pdf_notes",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 8",
+            "subject": "Mathematics",
+            "description": "Paid admin resource.",
+            "access_mode": "paid_single",
+            "price_kes": "250",
+            "price_usd": "4",
+            "tutor_share_pct": "0",
+            "max_downloads_per_purchase": "5",
+            "watermark_enabled": "on",
+            "is_published": "on",
+            "resource_file": (BytesIO(pdf_bytes), "admin-algebra.pdf"),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert created.status_code == 200
+    with client.application.app_context():
+        resource = ResourceItem.query.filter_by(
+            title="Admin Paid Algebra"
+        ).one()
+        resource_id = resource.id
+        assert resource.access_mode == "paid_single"
+        assert resource.tutor_share_pct == 0
+        assert resource.page_count == 1
+        stored_file = os.path.join(
+            client.application.static_folder, resource.file_path
+        )
+        assert os.path.isfile(stored_file)
+
+    edited = client.post(
+        "/admin/resources",
+        data={
+            "action": "edit",
+            "resource_id": str(resource_id),
+            "title": "Updated Admin Paid Algebra",
+            "resource_type": "pdf_notes",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 9",
+            "subject": "Mathematics",
+            "description": "Updated admin resource.",
+            "access_mode": "subscription",
+            "price_kes": "0",
+            "price_usd": "0",
+            "tutor_share_pct": "0",
+            "max_downloads_per_purchase": "0",
+            "watermark_enabled": "on",
+            "is_published": "on",
+        },
+        follow_redirects=True,
+    )
+    assert edited.status_code == 200
+    with client.application.app_context():
+        resource = db.session.get(ResourceItem, resource_id)
+        assert resource.title == "Updated Admin Paid Algebra"
+        assert resource.access_mode == "subscription"
+        assert resource.max_downloads_per_purchase == 0
+        student = User.query.filter_by(email="student@eliterevision.test").one()
+        billing = PaymentSubmission(
+            student_id=student.id,
+            plan_key="resource",
+            plan_name=resource.title,
+            amount_usd=4,
+            amount_kes=250,
+            currency="KES",
+            payment_method="M-Pesa",
+            provider="intasend_mpesa",
+            api_ref="ER-RES-ADMIN-TEST",
+            status="approved",
+        )
+        db.session.add(billing)
+        db.session.flush()
+        purchase = ResourcePurchase(
+            user_id=student.id,
+            resource_id=resource.id,
+            billing_record_id=billing.id,
+            amount_paid=250,
+            currency="KES",
+            download_count=3,
+            max_downloads=5,
+        )
+        db.session.add(purchase)
+        db.session.commit()
+
+    reset = client.post(
+        "/admin/resources",
+        data={
+            "action": "reset_quota",
+            "resource_id": str(resource_id),
+        },
+        follow_redirects=True,
+    )
+    assert reset.status_code == 200
+    with client.application.app_context():
+        purchase = ResourcePurchase.query.filter_by(
+            resource_id=resource_id
+        ).one()
+        assert purchase.download_count == 0
+
+    deleted = client.post(
+        "/admin/resources",
+        data={
+            "action": "delete",
+            "resource_id": str(resource_id),
+        },
+        follow_redirects=True,
+    )
+    assert deleted.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(ResourceItem, resource_id) is None
+        assert ResourcePurchase.query.filter_by(
+            resource_id=resource_id
+        ).count() == 0
+    assert not os.path.exists(stored_file)
+
+
+def test_verified_tutor_paid_resource_requires_admin_approval(client):
+    login(client, "tutor@eliterevision.test")
+    pdf_buffer = BytesIO()
+    pdf_canvas = canvas.Canvas(pdf_buffer)
+    pdf_canvas.drawString(72, 720, "Tutor paid resource")
+    pdf_canvas.save()
+    response = client.post(
+        "/tutor/studio",
+        data={
+            "action": "publish",
+            "title": "Tutor Paid Mathematics Pack",
+            "resource_type": "pdf_notes",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 8",
+            "subject": "Mathematics",
+            "description": "A tutor-paid pack.",
+            "content_html": "Algebra practice.",
+            "access_mode": "paid_single",
+            "price_kes": "250",
+            "price_usd": "4",
+            "max_downloads_per_purchase": "5",
+            "watermark_enabled": "on",
+            "material_file": (
+                BytesIO(pdf_buffer.getvalue()),
+                "tutor-paid.pdf",
+            ),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    with client.application.app_context():
+        resource = ResourceItem.query.filter_by(
+            title="Tutor Paid Mathematics Pack"
+        ).one()
+        resource_id = resource.id
+        assert resource.access_mode == "paid_single"
+        assert resource.tutor_share_pct == 70
+        assert not resource.is_published
+
+    client.post("/logout")
+    login(client, "admin@eliterevision.test")
+    approved = client.post(
+        "/admin/resources",
+        data={
+            "action": "edit",
+            "resource_id": str(resource_id),
+            "title": "Tutor Paid Mathematics Pack",
+            "resource_type": "pdf_notes",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 8",
+            "subject": "Mathematics",
+            "description": "A tutor-paid pack.",
+            "access_mode": "paid_single",
+            "price_kes": "250",
+            "price_usd": "4",
+            "tutor_share_pct": "70",
+            "max_downloads_per_purchase": "5",
+            "watermark_enabled": "on",
+            "is_published": "on",
+        },
+        follow_redirects=True,
+    )
+    assert approved.status_code == 200
+    with client.application.app_context():
+        resource = db.session.get(ResourceItem, resource_id)
+        assert resource.is_published
+        assert resource.tutor_share_pct == 70
 
 
 def test_resource_school_pricing_and_workspace_pages_render(client):

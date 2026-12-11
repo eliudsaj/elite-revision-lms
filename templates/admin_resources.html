@@ -1,0 +1,57 @@
+{% extends "admin_base.html" %}
+{% block title %}Resource library manager{% endblock %}
+{% block admin_content %}
+<section class="builder-page admin-page">
+  <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">ADMINISTRATION</span><h1>Digital resource store</h1><p>Upload, price, publish and reconcile paid learning packs.</p></div></div>
+  <section class="panel">
+    <h2>Create resource</h2>
+    <form method="post" enctype="multipart/form-data" class="builder-fields">
+      <input type="hidden" name="action" value="create">
+      <label>Title<input name="title" maxlength="180" required></label>
+      <label>Format<select name="resource_type">{% for key, label in resource_types.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      <label>Curriculum<select name="curriculum" required>{% for name in taxonomy %}<option>{{ name }}</option>{% endfor %}</select></label>
+      <label>Grade / stage<input name="level" required></label>
+      <label>Subject<input name="subject" required></label>
+      <label>Description<textarea name="description" rows="2"></textarea></label>
+      <label>Access mode<select name="access_mode"><option value="free">Free</option><option value="subscription">Included with subscription</option><option value="paid_single">Paid one-time fee</option></select></label>
+      <label>Price KES<input name="price_kes" type="number" min="0" value="0"></label>
+      <label>Price USD<input name="price_usd" type="number" min="0" step="0.01" value="0"></label>
+      <label>Tutor share %<input name="tutor_share_pct" type="number" min="0" max="100" value="0"></label>
+      <label>Download cap<input name="max_downloads_per_purchase" type="number" min="0" value="5"><small>0 = unlimited</small></label>
+      <label>Main PDF / document / ZIP<input name="resource_file" type="file" accept=".pdf,.doc,.docx,.zip" required></label>
+      <label>Free preview PDF<input name="preview_file" type="file" accept=".pdf"></label>
+      <label class="check-row"><input type="checkbox" name="watermark_enabled" checked> Watermark paid/subscription PDFs</label>
+      <label class="check-row"><input type="checkbox" name="is_published"> Publish immediately</label>
+      <button class="button button-green">Create resource</button>
+    </form>
+  </section>
+  <div class="payment-review-list">
+    {% for resource in resources %}
+    <article class="panel payment-review-card">
+      <div><span class="publish-state {{ 'is-published' if resource.is_published else '' }}">{{ 'Published' if resource.is_published else 'Draft' }}</span><h2>{{ resource.title }}</h2><p>{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</p><div class="credentials-grid"><div><small>Access</small><strong>{{ resource.access_mode|replace('_',' ')|title }}</strong></div><div><small>Sales / downloads</small><strong>{{ purchase_totals[resource.id].sales }} / {{ purchase_totals[resource.id].downloads }}</strong></div><div><small>Gross revenue</small><strong>KES {{ purchase_totals[resource.id].gross_kes }} / USD {{ purchase_totals[resource.id].gross_usd }}</strong></div><div><small>Tutor share accrued</small><strong>KES {{ purchase_totals[resource.id].tutor_kes }} / USD {{ purchase_totals[resource.id].tutor_usd }}</strong></div><div><small>Platform net</small><strong>KES {{ purchase_totals[resource.id].gross_kes - purchase_totals[resource.id].tutor_kes }} / USD {{ purchase_totals[resource.id].gross_usd - purchase_totals[resource.id].tutor_usd }}</strong></div></div></div>
+      <details><summary>Edit resource</summary><form method="post" enctype="multipart/form-data" class="builder-fields">
+        <input type="hidden" name="action" value="edit"><input type="hidden" name="resource_id" value="{{ resource.id }}">
+        <label>Title<input name="title" value="{{ resource.title }}" required></label>
+        <label>Format<select name="resource_type">{% for key, label in resource_types.items() %}<option value="{{ key }}" {{ 'selected' if resource.resource_type == key else '' }}>{{ label }}</option>{% endfor %}</select></label>
+        <label>Curriculum<select name="curriculum">{% for name in taxonomy %}<option {{ 'selected' if resource.curriculum == name else '' }}>{{ name }}</option>{% endfor %}</select></label>
+        <label>Grade / stage<input name="level" value="{{ resource.level }}" required></label>
+        <label>Subject<input name="subject" value="{{ resource.subject }}" required></label>
+        <label>Description<textarea name="description">{{ resource.description }}</textarea></label>
+        <label>Access mode<select name="access_mode"><option value="free" {{ 'selected' if resource.access_mode == 'free' else '' }}>Free</option><option value="subscription" {{ 'selected' if resource.access_mode == 'subscription' else '' }}>Included with subscription</option><option value="paid_single" {{ 'selected' if resource.access_mode == 'paid_single' else '' }}>Paid one-time fee</option></select></label>
+        <label>Price KES<input name="price_kes" type="number" min="0" value="{{ resource.price_kes }}"></label>
+        <label>Price USD<input name="price_usd" type="number" min="0" step="0.01" value="{{ resource.price_usd }}"></label>
+        <label>Tutor share %<input name="tutor_share_pct" type="number" min="0" max="100" value="{{ resource.tutor_share_pct }}"></label>
+        <label>Download cap<input name="max_downloads_per_purchase" type="number" min="0" value="{{ resource.max_downloads_per_purchase }}"></label>
+        <label>Replace main file<input name="resource_file" type="file" accept=".pdf,.doc,.docx,.zip"></label>
+        <label>Replace preview<input name="preview_file" type="file" accept=".pdf"></label>
+        <label class="check-row"><input type="checkbox" name="watermark_enabled" {{ 'checked' if resource.watermark_enabled else '' }}> Watermark</label>
+        <label class="check-row"><input type="checkbox" name="is_published" {{ 'checked' if resource.is_published else '' }}> Published</label>
+        <button class="button button-outline button-small">Save resource</button>
+      </form></details>
+      <form method="post"><input type="hidden" name="action" value="reset_quota"><input type="hidden" name="resource_id" value="{{ resource.id }}"><button class="button button-outline button-small">Reset download quotas</button></form>
+      <form method="post"><input type="hidden" name="action" value="delete"><input type="hidden" name="resource_id" value="{{ resource.id }}"><button class="button button-danger button-small" onclick="return confirm('Delete this resource and its purchase records?')">Delete resource</button></form>
+    </article>
+    {% else %}<div class="panel empty-state"><h3>No resources yet.</h3></div>{% endfor %}
+  </div>
+</section>
+{% endblock %}

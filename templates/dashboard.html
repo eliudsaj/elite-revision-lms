@@ -137,6 +137,12 @@
         <div><span class="portal-eyebrow">LEARN AT YOUR PACE</span><h2>Browse Learning Materials</h2></div>
         <a class="portal-text-link" href="{{ url_for('resource_library') }}">Browse the full resource library →</a>
       </div>
+      <section class="purchased-library">
+        <div class="materials-heading"><div><span class="portal-eyebrow">MY PURCHASED LIBRARY</span><h2>Unlocked resource packs</h2></div></div>
+        {% for purchase in purchases %}
+        <article class="material-card"><strong>{{ purchase.resource.title }}</strong><p>{{ purchase.resource.curriculum }} · {{ purchase.resource.level }}</p><small>{{ purchase.max_downloads - purchase.download_count if purchase.max_downloads > 0 else 'Unlimited' }} downloads remaining</small>{% if purchase.max_downloads == 0 or purchase.download_count < purchase.max_downloads %}<a class="button button-outline button-small" href="{{ url_for('download_resource', resource_id=purchase.resource.id) }}">Download</a>{% else %}<p>Download limit reached. Contact support if you switched devices.</p>{% endif %}</article>
+        {% else %}<p class="portal-empty-copy">Paid resources you unlock will appear here.</p>{% endfor %}
+      </section>
       <div class="material-grid">
         {% for item in materials %}
           <article class="material-card">

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}School learning workspaces{% endblock %}
 {% block content %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
 <section class="schools-page">
   <header class="directory-hero"><div><span class="eyebrow dark-eyebrow">MULTI-SCHOOL LEARNING</span><h1>A connected workspace for your school.</h1><p>Bring classes, homework, CBT assessments and parent progress reports together with Cambridge International and Kenya CBC resources.</p></div><div class="timezone-note"><span>▦</span><div><strong>Made for school teams</strong><small>Manage streams and learning in one secure school space.</small></div></div></header>
   {% if school %}
