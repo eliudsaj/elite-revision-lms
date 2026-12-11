@@ -82,6 +82,9 @@ def upsert_parent_payment(parent, learner, billing_profile):
     payment.amount_kes = Decimal("1500")
     payment.currency = "KES"
     payment.payment_method = billing_profile["method"]
+    payment.provider = "intasend_mpesa"
+    payment.api_ref = f"ER-DEMO-PAR-{learner.id}"
+    payment.phone_number = "254712345678"
     payment.status = "approved"
     payment.reviewed_at = datetime.now(timezone.utc)
     payment.reviewer_id = None
@@ -103,6 +106,8 @@ def upsert_school_payment(school, billing_profile):
     payment.amount_usd = Decimal("99") * 12
     payment.amount_kes = Decimal("12500") * 12
     payment.checkout_url = billing_profile.get("checkout_url")
+    payment.provider = "intasend_card"
+    payment.api_ref = f"ER-DEMO-SCH-{school.id}"
     payment.status = "approved"
     payment.reviewed_at = datetime.now(timezone.utc)
     payment.reviewer_id = None

@@ -2,8 +2,12 @@ import os
 import re
 import secrets
 import mimetypes
+import json
+import hmac
+import hashlib
 import click
 import boto3
+import requests
 from threading import Lock
 from functools import wraps
 from datetime import datetime, timedelta, timezone
@@ -427,6 +431,32 @@ def normalize_video_embed_url(value):
     raise ValueError("Use a direct YouTube, Vimeo, or HTTPS MP4 video link.")
 
 
+def normalize_kenyan_phone(phone):
+    value = (phone or "").strip().replace(" ", "").replace("-", "")
+    if value.startswith("+"):
+        value = value[1:]
+    if re.fullmatch(r"0[17]\d{8}", value):
+        return "254" + value[1:]
+    if re.fullmatch(r"254[17]\d{8}", value):
+        return value
+    raise ValueError(
+        "Enter a valid Kenyan Safaricom/Airtel number "
+        "(07..., 01..., +2547..., or 2547...)."
+    )
+
+
+def billing_period_days(period):
+    return {
+        "monthly": 30,
+        "termly": 90,
+        "annual": 365,
+    }.get(period, 30)
+
+
+def generate_api_ref(prefix, entity_id):
+    return f"ER-{prefix}-{entity_id}-{secrets.token_hex(4).upper()}"
+
+
 def normalize_intro_video_url(value):
     normalized = normalize_video_embed_url(value)
     host = (urlparse(normalized).hostname or "").lower()
@@ -452,6 +482,8 @@ class School(db.Model):
     subscription_tier = db.Column(db.String(40), nullable=False, default="Starter School")
     subscription_period = db.Column(db.String(20), nullable=False, default="termly")
     student_limit = db.Column(db.Integer, nullable=False, default=250)
+    max_seats = db.Column(db.Integer, nullable=False, default=250)
+    subscription_expires_at = db.Column(db.DateTime)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     created_by_id = db.Column(
@@ -642,6 +674,7 @@ class Subscription(db.Model):
     plan_key = db.Column(db.String(40), nullable=False, default="basic")
     amount_usd = db.Column(db.Numeric(8, 2), nullable=False, default=0)
     amount_kes = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    billing_period = db.Column(db.String(20), nullable=False, default="monthly")
     renews_at = db.Column(db.DateTime)
 
 
@@ -927,6 +960,16 @@ class SchoolPayment(db.Model):
     amount_kes = db.Column(db.Numeric(10, 2), nullable=False)
     method = db.Column(db.String(20), nullable=False)
     transaction_code = db.Column(db.String(30), unique=True)
+    provider = db.Column(db.String(40), nullable=False, default="manual")
+    api_ref = db.Column(db.String(80), unique=True, index=True)
+    invoice_id = db.Column(db.String(160), unique=True, index=True)
+    checkout_request_id = db.Column(db.String(160), unique=True, index=True)
+    mpesa_receipt = db.Column(db.String(80))
+    phone_number = db.Column(db.String(15))
+    raw_payload = db.Column(db.Text)
+    paid_at = db.Column(db.DateTime)
+    failed_reason = db.Column(db.Text)
+    billing_period = db.Column(db.String(20), nullable=False, default="termly")
     checkout_url = db.Column(db.String(1000))
     status = db.Column(db.String(20), nullable=False, default="pending")
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -948,6 +991,16 @@ class PaymentSubmission(db.Model):
     currency = db.Column(db.String(3), nullable=False)
     payment_method = db.Column(db.String(20), nullable=False)
     transaction_code = db.Column(db.String(30), unique=True)
+    provider = db.Column(db.String(40), nullable=False, default="manual")
+    api_ref = db.Column(db.String(80), unique=True, index=True)
+    invoice_id = db.Column(db.String(160), unique=True, index=True)
+    checkout_request_id = db.Column(db.String(160), unique=True, index=True)
+    mpesa_receipt = db.Column(db.String(80))
+    phone_number = db.Column(db.String(15))
+    raw_payload = db.Column(db.Text)
+    paid_at = db.Column(db.DateTime)
+    failed_reason = db.Column(db.Text)
+    billing_period = db.Column(db.String(20), nullable=False, default="monthly")
     checkout_url = db.Column(db.String(1000))
     status = db.Column(db.String(20), nullable=False, default="pending")
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -961,6 +1014,127 @@ class PaymentSubmission(db.Model):
 @login_manager.user_loader
 def load_user(user_id):
     return db.session.get(User, int(user_id))
+
+
+def activate_parent_subscription(payment):
+    subscription = Subscription.query.filter_by(
+        student_id=payment.student_id
+    ).first()
+    if subscription is None:
+        subscription = Subscription(student_id=payment.student_id)
+        db.session.add(subscription)
+    now = datetime.now(timezone.utc)
+    current_expiry = subscription.renews_at
+    if current_expiry and current_expiry.tzinfo is None:
+        current_expiry = current_expiry.replace(tzinfo=timezone.utc)
+    base = current_expiry if current_expiry and current_expiry > now else now
+    subscription.status = "active"
+    subscription.plan_key = payment.plan_key
+    subscription.plan_name = payment.plan_name
+    subscription.amount_usd = payment.amount_usd
+    subscription.amount_kes = payment.amount_kes
+    subscription.billing_period = payment.billing_period
+    subscription.renews_at = base + timedelta(
+        days=billing_period_days(payment.billing_period)
+    )
+
+
+def activate_school_subscription(payment):
+    school = db.session.get(School, payment.school_id)
+    if school is None:
+        raise RuntimeError("The linked school does not exist.")
+    tier = SCHOOL_TIERS[payment.subscription_tier]
+    now = datetime.now(timezone.utc)
+    current_expiry = school.subscription_expires_at
+    if current_expiry and current_expiry.tzinfo is None:
+        current_expiry = current_expiry.replace(tzinfo=timezone.utc)
+    base = current_expiry if current_expiry and current_expiry > now else now
+    school.subscription_tier = payment.subscription_tier
+    school.subscription_period = payment.billing_period
+    school.student_limit = tier["student_limit"]
+    school.max_seats = tier["student_limit"]
+    school.is_active = True
+    school.subscription_expires_at = base + timedelta(
+        days=billing_period_days(payment.billing_period)
+    )
+
+
+def intasend_api_configured():
+    return bool(
+        current_app.config.get("INTASEND_PUBLISHABLE_KEY")
+        and current_app.config.get("INTASEND_SECRET_KEY")
+    )
+
+
+def intasend_headers():
+    return {
+        "Authorization": (
+            f"Bearer {current_app.config['INTASEND_SECRET_KEY']}"
+        ),
+        "X-IntaSend-Public-Key": (
+            current_app.config["INTASEND_PUBLISHABLE_KEY"]
+        ),
+        "Content-Type": "application/json",
+    }
+
+
+def initiate_intasend_mpesa(api_ref, phone_number, amount, narrative):
+    response = requests.post(
+        "https://api.intasend.com/api/v1/payment/mpesa-stk-push/",
+        headers=intasend_headers(),
+        json={
+            "api_ref": api_ref,
+            "phone_number": phone_number,
+            "amount": str(amount),
+            "currency": "KES",
+            "narrative": narrative,
+            "test_mode": current_app.config["INTASEND_TEST_MODE"],
+        },
+        timeout=15,
+    )
+    response.raise_for_status()
+    data = response.json()
+    invoice_id = data.get("invoice_id") or data.get("id")
+    if not invoice_id:
+        raise ValueError("IntaSend did not return an invoice_id.")
+    return {
+        "invoice_id": str(invoice_id),
+        "checkout_request_id": str(
+            data.get("checkout_request_id")
+            or data.get("checkout_request")
+            or ""
+        ) or None,
+        "checkout_url": data.get("checkout_url"),
+    }
+
+
+def initiate_intasend_card(api_ref, amount, narrative, redirect_url):
+    response = requests.post(
+        "https://api.intasend.com/api/v1/payment/initiate/",
+        headers=intasend_headers(),
+        json={
+            "api_ref": api_ref,
+            "amount": str(amount),
+            "currency": "KES",
+            "narrative": narrative,
+            "redirect_url": redirect_url,
+            "test_mode": current_app.config["INTASEND_TEST_MODE"],
+        },
+        timeout=15,
+    )
+    response.raise_for_status()
+    data = response.json()
+    invoice_id = data.get("invoice_id") or data.get("id")
+    checkout_url = data.get("checkout_url") or data.get("url")
+    if not invoice_id or not checkout_url:
+        raise ValueError("IntaSend did not return a checkout URL.")
+    return {
+        "invoice_id": str(invoice_id),
+        "checkout_request_id": str(
+            data.get("checkout_request_id") or ""
+        ) or None,
+        "checkout_url": checkout_url,
+    }
 
 
 def save_material_file(uploaded):
@@ -1189,6 +1363,16 @@ def create_app(test_config=None):
         ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD", ""),
         ADMIN_REGISTRATION_KEY=os.environ.get("ADMIN_REGISTRATION_KEY", ""),
         INTASEND_PAYMENT_LINK=os.environ.get("INTASEND_PAYMENT_LINK", ""),
+        INTASEND_PUBLISHABLE_KEY=os.environ.get(
+            "INTASEND_PUBLISHABLE_KEY", ""
+        ),
+        INTASEND_SECRET_KEY=os.environ.get("INTASEND_SECRET_KEY", ""),
+        INTASEND_WEBHOOK_CHALLENGE=os.environ.get(
+            "INTASEND_WEBHOOK_CHALLENGE", ""
+        ),
+        INTASEND_TEST_MODE=os.environ.get(
+            "INTASEND_TEST_MODE", "false"
+        ).lower() in {"1", "true", "yes"},
         PAYPAL_ME_URL=os.environ.get("PAYPAL_ME_URL", ""),
         CONTENT_ROYALTY_USD=Decimal(os.environ.get("CONTENT_ROYALTY_USD", "0.05")),
         CONTENT_ROYALTY_KES=Decimal(os.environ.get("CONTENT_ROYALTY_KES", "6")),
@@ -3027,12 +3211,10 @@ def create_app(test_config=None):
         school = db.session.get(School, payment.school_id)
         if not school:
             abort(404)
-        tier = SCHOOL_TIERS[payment.subscription_tier]
-        school.subscription_tier = payment.subscription_tier
-        school.subscription_period = payment.billing_period
-        school.student_limit = tier["student_limit"]
-        school.is_active = True
+        activate_school_subscription(payment)
         payment.status = "approved"
+        payment.provider = "manual"
+        payment.paid_at = datetime.now(timezone.utc)
         payment.reviewed_at = datetime.now(timezone.utc)
         payment.reviewer_id = current_user.id
         db.session.commit()
@@ -3070,12 +3252,9 @@ def create_app(test_config=None):
         payment.reviewed_at = datetime.now(timezone.utc)
         payment.reviewer_id = current_user.id
         if status == "approved":
-            school = db.session.get(School, payment.school_id)
-            tier = SCHOOL_TIERS[payment.subscription_tier]
-            school.subscription_tier = payment.subscription_tier
-            school.subscription_period = payment.billing_period
-            school.student_limit = tier["student_limit"]
-            school.is_active = True
+            activate_school_subscription(payment)
+            payment.provider = "manual"
+            payment.paid_at = datetime.now(timezone.utc)
         try:
             db.session.commit()
         except IntegrityError:
@@ -4633,6 +4812,364 @@ def create_app(test_config=None):
             school_tiers=SCHOOL_TIERS,
         )
 
+    @app.post("/parent/checkout")
+    @roles_required("parent")
+    @csrf_protected
+    def parent_checkout():
+        student = User.query.filter_by(
+            id=request.form.get("student_id", type=int),
+            parent_id=current_user.id,
+            role="student",
+        ).first()
+        if student is None:
+            return jsonify({"error": "Choose a linked learner."}), 400
+        plan_key = request.form.get("plan_key", "")
+        billing_period = request.form.get("billing_period", "monthly")
+        method = request.form.get("method", "")
+        plan = PLANS.get(plan_key)
+        if (
+            plan_key not in {"standard", "diaspora"}
+            or billing_period not in {"monthly", "termly", "annual"}
+            or method not in {"mpesa", "card"}
+        ):
+            return jsonify({"error": "Choose a valid plan, period and payment method."}), 400
+        months = {"monthly": 1, "termly": 3, "annual": 12}[billing_period]
+        amount_kes = Decimal(str(plan["price_kes"])) * months
+        amount_usd = Decimal(str(plan["price_usd"])) * months
+        phone_number = None
+        if method == "mpesa":
+            try:
+                phone_number = normalize_kenyan_phone(
+                    request.form.get("phone_number", "")
+                )
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+
+        api_ref = generate_api_ref("PAR", student.id)
+        while (
+            PaymentSubmission.query.filter_by(api_ref=api_ref).first()
+            or SchoolPayment.query.filter_by(api_ref=api_ref).first()
+        ):
+            api_ref = generate_api_ref("PAR", student.id)
+        payment = PaymentSubmission(
+            student_id=student.id,
+            plan_key=plan_key,
+            plan_name=plan["name"],
+            amount_usd=amount_usd,
+            amount_kes=amount_kes,
+            currency="KES",
+            payment_method="M-Pesa" if method == "mpesa" else "Card",
+            provider="intasend_mpesa" if method == "mpesa" else "intasend_card",
+            api_ref=api_ref,
+            phone_number=phone_number,
+            billing_period=billing_period,
+            status="pending",
+        )
+        db.session.add(payment)
+        db.session.commit()
+
+        if not intasend_api_configured():
+            checkout_url = current_app.config.get("INTASEND_PAYMENT_LINK")
+            if not checkout_url:
+                payment.status = "failed"
+                payment.failed_reason = "IntaSend API keys and hosted checkout link are not configured."
+                db.session.commit()
+                return jsonify({"error": payment.failed_reason}), 503
+            payment.provider = "intasend_card"
+            payment.checkout_url = checkout_url
+            db.session.commit()
+            return jsonify({
+                "api_ref": api_ref,
+                "status": "pending",
+                "redirect_url": checkout_url,
+            })
+
+        try:
+            if method == "mpesa":
+                gateway = initiate_intasend_mpesa(
+                    api_ref,
+                    phone_number,
+                    amount_kes,
+                    f"Elite Revision - {plan['name']}",
+                )
+            else:
+                gateway = initiate_intasend_card(
+                    api_ref,
+                    amount_kes,
+                    f"Elite Revision - {plan['name']}",
+                    url_for("parent_report", _external=True),
+                )
+        except (requests.RequestException, ValueError) as exc:
+            payment.status = "failed"
+            payment.failed_reason = str(exc)
+            db.session.commit()
+            return jsonify({"error": str(exc)}), 502
+
+        payment.invoice_id = gateway["invoice_id"]
+        payment.checkout_request_id = gateway.get("checkout_request_id")
+        payment.checkout_url = gateway.get("checkout_url")
+        db.session.commit()
+        response = {
+            "api_ref": api_ref,
+            "invoice_id": payment.invoice_id,
+            "status": "pending",
+        }
+        if payment.checkout_url:
+            response["redirect_url"] = payment.checkout_url
+        return jsonify(response)
+
+    @app.post("/school/checkout")
+    @roles_required("school_admin")
+    @csrf_protected
+    def school_checkout():
+        school = db.session.get(School, current_user.school_id)
+        if school is None:
+            abort(404)
+        tier_name = request.form.get("subscription_tier", "")
+        billing_period = request.form.get("billing_period", "termly")
+        method = request.form.get("method", "")
+        if (
+            tier_name not in {"Campus Pro", "Enterprise"}
+            or billing_period not in {"monthly", "termly", "annual"}
+            or method not in {"mpesa", "card"}
+        ):
+            return jsonify({"error": "Choose a valid tier, period and payment method."}), 400
+        months = {"monthly": 1, "termly": 3, "annual": 12}[billing_period]
+        tier = SCHOOL_TIERS[tier_name]
+        amount_kes = Decimal(str(tier["price_kes"])) * months
+        amount_usd = Decimal(str(tier["price_usd"])) * months
+        phone_number = None
+        if method == "mpesa":
+            try:
+                phone_number = normalize_kenyan_phone(
+                    request.form.get("phone_number", "")
+                )
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+
+        api_ref = generate_api_ref("SCH", school.id)
+        while (
+            PaymentSubmission.query.filter_by(api_ref=api_ref).first()
+            or SchoolPayment.query.filter_by(api_ref=api_ref).first()
+        ):
+            api_ref = generate_api_ref("SCH", school.id)
+        payment = SchoolPayment(
+            school_id=school.id,
+            subscription_tier=tier_name,
+            billing_period=billing_period,
+            amount_usd=amount_usd,
+            amount_kes=amount_kes,
+            method="M-Pesa" if method == "mpesa" else "Card",
+            provider="intasend_mpesa" if method == "mpesa" else "intasend_card",
+            api_ref=api_ref,
+            phone_number=phone_number,
+            status="pending",
+        )
+        db.session.add(payment)
+        db.session.commit()
+
+        if not intasend_api_configured():
+            checkout_url = current_app.config.get("INTASEND_PAYMENT_LINK")
+            if not checkout_url:
+                payment.status = "failed"
+                payment.failed_reason = "IntaSend API keys and hosted checkout link are not configured."
+                db.session.commit()
+                return jsonify({"error": payment.failed_reason}), 503
+            payment.provider = "intasend_card"
+            payment.checkout_url = checkout_url
+            db.session.commit()
+            return jsonify({
+                "api_ref": api_ref,
+                "status": "pending",
+                "redirect_url": checkout_url,
+            })
+
+        try:
+            if method == "mpesa":
+                gateway = initiate_intasend_mpesa(
+                    api_ref,
+                    phone_number,
+                    amount_kes,
+                    f"Elite Revision - {tier_name}",
+                )
+            else:
+                gateway = initiate_intasend_card(
+                    api_ref,
+                    amount_kes,
+                    f"Elite Revision - {tier_name}",
+                    url_for("schools", _external=True),
+                )
+        except (requests.RequestException, ValueError) as exc:
+            payment.status = "failed"
+            payment.failed_reason = str(exc)
+            db.session.commit()
+            return jsonify({"error": str(exc)}), 502
+
+        payment.invoice_id = gateway["invoice_id"]
+        payment.checkout_request_id = gateway.get("checkout_request_id")
+        payment.checkout_url = gateway.get("checkout_url")
+        db.session.commit()
+        response = {
+            "api_ref": api_ref,
+            "invoice_id": payment.invoice_id,
+            "status": "pending",
+        }
+        if payment.checkout_url:
+            response["redirect_url"] = payment.checkout_url
+        return jsonify(response)
+
+    @app.get("/api/payments/status/<api_ref>")
+    @login_required
+    def payment_status(api_ref):
+        payment = PaymentSubmission.query.filter_by(api_ref=api_ref).first()
+        if payment is None:
+            payment = SchoolPayment.query.filter_by(api_ref=api_ref).first()
+        if payment is None:
+            abort(404)
+        authorized = current_user.role in {"admin", "system_admin"}
+        if isinstance(payment, PaymentSubmission):
+            authorized = authorized or (
+                current_user.role == "student"
+                and payment.student_id == current_user.id
+            ) or (
+                current_user.role == "parent"
+                and payment.student.parent_id == current_user.id
+            )
+        else:
+            authorized = authorized or (
+                current_user.role == "school_admin"
+                and payment.school_id == current_user.school_id
+            )
+        if not authorized:
+            abort(403)
+        return jsonify({
+            "api_ref": payment.api_ref,
+            "status": payment.status,
+            "provider": payment.provider,
+            "invoice_id": payment.invoice_id,
+            "mpesa_receipt": payment.mpesa_receipt,
+            "failed_reason": payment.failed_reason,
+        })
+
+    @app.post("/webhooks/intasend")
+    def intasend_webhook():
+        raw_body = request.get_data(cache=True)
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            abort(400)
+        expected_challenge = os.environ.get("INTASEND_WEBHOOK_CHALLENGE", "")
+        challenge = str(payload.get("challenge", ""))
+        if (
+            not expected_challenge
+            or not secrets.compare_digest(challenge, expected_challenge)
+        ):
+            abort(401)
+
+        signature = (
+            request.headers.get("X-IntaSend-Signature")
+            or request.headers.get("X-Signature")
+            or request.headers.get("X-Webhook-Signature")
+        )
+        if signature:
+            secret = os.environ.get("INTASEND_SECRET_KEY", "")
+            if not secret:
+                abort(401)
+            supplied = signature.removeprefix("sha256=")
+            expected = hmac.new(
+                secret.encode("utf-8"),
+                raw_body,
+                hashlib.sha256,
+            ).hexdigest()
+            if not hmac.compare_digest(supplied.lower(), expected):
+                abort(401)
+
+        invoice_payload = payload.get("invoice") or {}
+        if not isinstance(invoice_payload, dict):
+            invoice_payload = {}
+        api_ref = (
+            payload.get("api_ref")
+            or invoice_payload.get("api_ref")
+        )
+        invoice_id = (
+            payload.get("invoice_id")
+            or invoice_payload.get("invoice_id")
+            or invoice_payload.get("id")
+        )
+        payment = None
+        if api_ref:
+            payment = PaymentSubmission.query.filter_by(api_ref=api_ref).first()
+            if payment is None:
+                payment = SchoolPayment.query.filter_by(api_ref=api_ref).first()
+        if payment is None and invoice_id:
+            payment = PaymentSubmission.query.filter_by(
+                invoice_id=str(invoice_id)
+            ).first()
+            if payment is None:
+                payment = SchoolPayment.query.filter_by(
+                    invoice_id=str(invoice_id)
+                ).first()
+        if payment is None:
+            abort(404)
+        if payment.status in {"approved", "completed"}:
+            return jsonify({"status": "already_processed"})
+
+        state = str(
+            payload.get("state")
+            or payload.get("status")
+            or ""
+        ).upper()
+        if state not in {"COMPLETE", "FAILED"}:
+            abort(400)
+
+        payment.raw_payload = json.dumps(payload, sort_keys=True)
+        payment.invoice_id = str(invoice_id) if invoice_id else payment.invoice_id
+        payment.checkout_request_id = str(
+            payload.get("checkout_request_id")
+            or payload.get("checkout_request")
+            or payment.checkout_request_id
+            or ""
+        ) or None
+        phone_number = payload.get("phone_number")
+        if phone_number:
+            try:
+                payment.phone_number = normalize_kenyan_phone(phone_number)
+            except ValueError:
+                pass
+
+        if state == "COMPLETE":
+            receipt = (
+                payload.get("mpesa_reference")
+                or payload.get("mpesa_receipt")
+                or payload.get("receipt")
+            )
+            payment.status = "approved"
+            payment.paid_at = datetime.now(timezone.utc)
+            payment.reviewed_at = datetime.now(timezone.utc)
+            payment.mpesa_receipt = str(receipt) if receipt else None
+            payment.failed_reason = None
+            if receipt:
+                payment.transaction_code = str(receipt)
+            if isinstance(payment, PaymentSubmission):
+                activate_parent_subscription(payment)
+            else:
+                activate_school_subscription(payment)
+        else:
+            payment.status = "failed"
+            payment.failed_reason = (
+                payload.get("failed_reason")
+                or payload.get("failure_reason")
+                or payload.get("reason")
+                or payload.get("message")
+                or "Payment failed."
+            )
+
+        try:
+            db.session.commit()
+        except (SQLAlchemyError, RuntimeError):
+            db.session.rollback()
+            abort(500)
+        return jsonify({"status": "processed" if state == "COMPLETE" else "failed"})
+
     @app.get("/admin/payments")
     @roles_required("admin")
     def admin_payments():
@@ -4640,25 +5177,19 @@ def create_app(test_config=None):
             PaymentSubmission.status != "pending",
             PaymentSubmission.created_at.desc(),
         ).all()
+        school_payments = SchoolPayment.query.order_by(
+            SchoolPayment.status != "pending",
+            SchoolPayment.created_at.desc(),
+        ).all()
         return render_template(
             "admin_payments.html",
             payments=payments,
+            school_payments=school_payments,
             plans=PLANS,
         )
 
     def activate_payment_submission(payment):
-        subscription = Subscription.query.filter_by(
-            student_id=payment.student_id
-        ).first()
-        if subscription is None:
-            subscription = Subscription(student_id=payment.student_id)
-            db.session.add(subscription)
-        subscription.status = "active"
-        subscription.plan_key = payment.plan_key
-        subscription.plan_name = payment.plan_name
-        subscription.amount_usd = payment.amount_usd
-        subscription.amount_kes = payment.amount_kes
-        subscription.renews_at = datetime.now(timezone.utc) + timedelta(days=30)
+        activate_parent_subscription(payment)
 
     @app.post("/admin/payments/manual")
     @roles_required("admin")
@@ -4700,12 +5231,14 @@ def create_app(test_config=None):
             payment = SchoolPayment(
                 school_id=school.id,
                 subscription_tier=tier,
-                billing_period=request.form.get("billing_period", "annual"),
                 amount_usd=amount if currency == "USD" else Decimal("0"),
                 amount_kes=amount if currency == "KES" else Decimal("0"),
                 method=method,
+                provider="manual",
+                api_ref=generate_api_ref("MAN-SCH", school.id),
                 transaction_code=reference or None,
                 status="approved" if status == "approved" else "pending",
+                billing_period=request.form.get("billing_period", "termly"),
                 admin_notes=request.form.get("admin_notes", "").strip()[:2000],
             )
             db.session.add(payment)
@@ -4734,8 +5267,13 @@ def create_app(test_config=None):
                 amount_kes=amount if currency == "KES" else Decimal("0"),
                 currency=currency,
                 payment_method=method,
+                provider="manual",
+                api_ref=generate_api_ref("MAN-PAR", target.id),
                 transaction_code=reference or None,
                 status=status,
+                billing_period=request.form.get(
+                    "billing_period", "monthly"
+                ),
                 admin_notes=request.form.get("admin_notes", "").strip()[:2000],
             )
             db.session.add(payment)
@@ -4786,6 +5324,8 @@ def create_app(test_config=None):
         payment.reviewer_id = current_user.id
         if status == "approved":
             activate_payment_submission(payment)
+            payment.provider = "manual"
+            payment.paid_at = datetime.now(timezone.utc)
         elif status in {"rejected", "refunded"}:
             subscription = Subscription.query.filter_by(
                 student_id=payment.student_id
@@ -4830,6 +5370,8 @@ def create_app(test_config=None):
             return redirect(url_for("admin_payments"))
         activate_payment_submission(payment)
         payment.status = "approved"
+        payment.provider = "manual"
+        payment.paid_at = datetime.now(timezone.utc)
         payment.reviewed_at = datetime.now(timezone.utc)
         payment.reviewer_id = current_user.id
         db.session.commit()
@@ -5187,18 +5729,47 @@ def create_app(test_config=None):
             },
             "schools": {
                 "subscription_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
-            },
-            "school_payments": {
-                "billing_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
-                "admin_notes": "TEXT NOT NULL DEFAULT ''",
+                "max_seats": "INTEGER NOT NULL DEFAULT 250",
+                "subscription_expires_at": "DATETIME",
             },
             "subscriptions": {
                 "plan_key": "VARCHAR(40) NOT NULL DEFAULT 'basic'",
                 "amount_usd": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
                 "amount_kes": "NUMERIC(10, 2) NOT NULL DEFAULT 0",
+                "billing_period": (
+                    "VARCHAR(20) NOT NULL DEFAULT 'monthly'"
+                ),
             },
             "payment_submissions": {
                 "admin_notes": "TEXT NOT NULL DEFAULT ''",
+                "provider": "VARCHAR(40) NOT NULL DEFAULT 'manual'",
+                "api_ref": "VARCHAR(80)",
+                "invoice_id": "VARCHAR(160)",
+                "checkout_request_id": "VARCHAR(160)",
+                "mpesa_receipt": "VARCHAR(80)",
+                "phone_number": "VARCHAR(15)",
+                "raw_payload": "TEXT",
+                "paid_at": "DATETIME",
+                "failed_reason": "TEXT",
+                "billing_period": (
+                    "VARCHAR(20) NOT NULL DEFAULT 'monthly'"
+                ),
+            },
+            "school_payments": {
+                "billing_period": "VARCHAR(20) NOT NULL DEFAULT 'termly'",
+                "admin_notes": "TEXT NOT NULL DEFAULT ''",
+                "provider": "VARCHAR(40) NOT NULL DEFAULT 'manual'",
+                "api_ref": "VARCHAR(80)",
+                "invoice_id": "VARCHAR(160)",
+                "checkout_request_id": "VARCHAR(160)",
+                "mpesa_receipt": "VARCHAR(80)",
+                "phone_number": "VARCHAR(15)",
+                "raw_payload": "TEXT",
+                "paid_at": "DATETIME",
+                "failed_reason": "TEXT",
+                "billing_period": (
+                    "VARCHAR(20) NOT NULL DEFAULT 'termly'"
+                ),
             },
             "resource_items": {
                 "practice_json": "JSON",
@@ -5230,6 +5801,12 @@ def create_app(test_config=None):
                 "CREATE INDEX IF NOT EXISTS ix_school_assignments_resource_id "
                 "ON school_assignments (resource_id)"
             )
+            for table in ("payment_submissions", "school_payments"):
+                for column in ("api_ref", "invoice_id", "checkout_request_id"):
+                    connection.exec_driver_sql(
+                        f"CREATE UNIQUE INDEX IF NOT EXISTS "
+                        f"ix_{table}_{column} ON {table} ({column})"
+                    )
 
     @app.cli.command("init-db")
     def init_db_command():

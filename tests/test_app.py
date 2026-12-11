@@ -25,6 +25,7 @@ from app import (
     SchoolClass,
     SchoolPayment,
     Subscription,
+    normalize_kenyan_phone,
     Tutor,
     TutorReview,
     TutorGroupSession,
@@ -1503,6 +1504,230 @@ def test_mpesa_submission_requires_admin_approval_to_activate_plan(client):
         assert subscription.status == "active"
         assert subscription.plan_key == "diaspora"
         assert PaymentSubmission.query.one().status == "approved"
+
+
+def test_kenyan_phone_normalization():
+    assert normalize_kenyan_phone("0712345678") == "254712345678"
+    assert normalize_kenyan_phone("+254712345678") == "254712345678"
+    assert normalize_kenyan_phone("254112345678") == "254112345678"
+    with pytest.raises(ValueError):
+        normalize_kenyan_phone("12345")
+
+
+def test_intasend_checkout_and_webhook_activation_is_idempotent(client, monkeypatch):
+    monkeypatch.setenv("INTASEND_WEBHOOK_CHALLENGE", "test-challenge")
+    monkeypatch.setenv("INTASEND_SECRET_KEY", "test-secret")
+    client.application.config.update(
+        INTASEND_PUBLISHABLE_KEY="publishable",
+        INTASEND_SECRET_KEY="test-secret",
+        INTASEND_WEBHOOK_CHALLENGE="test-challenge",
+        INTASEND_TEST_MODE=True,
+    )
+
+    calls = []
+
+    def fake_post(url, headers, json, timeout):
+        calls.append((url, json))
+        return type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "invoice_id": "INV-TEST-001",
+                "checkout_request_id": "CHK-TEST-001",
+            },
+        })()
+
+    monkeypatch.setattr("app.requests.post", fake_post)
+    login(client, "parent@eliterevision.test")
+    checkout = client.post(
+        "/parent/checkout",
+        data={
+            "student_id": str(
+                User.query.filter_by(
+                    email="student@eliterevision.test"
+                ).one().id
+            ),
+            "plan_key": "standard",
+            "billing_period": "monthly",
+            "method": "mpesa",
+            "phone_number": "0712345678",
+        },
+    )
+    assert checkout.status_code == 200
+    api_ref = checkout.get_json()["api_ref"]
+    with client.application.app_context():
+        payment = PaymentSubmission.query.filter_by(api_ref=api_ref).one()
+        assert payment.status == "pending"
+        assert payment.phone_number == "254712345678"
+        assert payment.provider == "intasend_mpesa"
+
+    webhook = {
+        "challenge": "test-challenge",
+        "api_ref": api_ref,
+        "invoice_id": "INV-TEST-001",
+        "state": "COMPLETE",
+        "mpesa_reference": "QWE123RTY4",
+        "phone_number": "0712345678",
+    }
+    first = client.post("/webhooks/intasend", json=webhook)
+    assert first.status_code == 200
+    with client.application.app_context():
+        payment = PaymentSubmission.query.filter_by(api_ref=api_ref).one()
+        subscription = Subscription.query.filter_by(
+            student_id=payment.student_id
+        ).one()
+        first_expiry = subscription.renews_at
+        assert payment.status == "approved"
+        assert payment.mpesa_receipt == "QWE123RTY4"
+        assert payment.raw_payload
+        assert subscription.status == "active"
+
+    second = client.post("/webhooks/intasend", json=webhook)
+    assert second.get_json()["status"] == "already_processed"
+    with client.application.app_context():
+        subscription = Subscription.query.filter_by(
+            student_id=payment.student_id
+        ).one()
+        assert subscription.renews_at == first_expiry
+
+    status = client.get(f"/api/payments/status/{api_ref}")
+    assert status.status_code == 200
+    assert status.get_json()["status"] == "approved"
+    assert calls
+
+
+def test_intasend_webhook_security_and_failure(client, monkeypatch):
+    monkeypatch.setenv("INTASEND_WEBHOOK_CHALLENGE", "correct-challenge")
+    client.application.config["INTASEND_WEBHOOK_CHALLENGE"] = "correct-challenge"
+    login(client, "parent@eliterevision.test")
+    with client.application.app_context():
+        student = User.query.filter_by(email="student@eliterevision.test").one()
+        payment = PaymentSubmission(
+            student_id=student.id,
+            plan_key="standard",
+            plan_name="Standard",
+            amount_usd=12,
+            amount_kes=1500,
+            currency="KES",
+            payment_method="M-Pesa",
+            provider="intasend_mpesa",
+            api_ref="ER-PAR-SECURITY",
+            status="pending",
+            billing_period="monthly",
+        )
+        db.session.add(payment)
+        db.session.commit()
+
+    invalid = client.post(
+        "/webhooks/intasend",
+        json={
+            "challenge": "wrong",
+            "api_ref": "ER-PAR-SECURITY",
+            "state": "COMPLETE",
+        },
+    )
+    assert invalid.status_code == 401
+    with client.application.app_context():
+        assert PaymentSubmission.query.filter_by(
+            api_ref="ER-PAR-SECURITY"
+        ).one().status == "pending"
+
+    failed = client.post(
+        "/webhooks/intasend",
+        json={
+            "challenge": "correct-challenge",
+            "api_ref": "ER-PAR-SECURITY",
+            "state": "FAILED",
+            "failed_reason": "Insufficient funds",
+        },
+    )
+    assert failed.status_code == 200
+    with client.application.app_context():
+        payment = PaymentSubmission.query.filter_by(
+            api_ref="ER-PAR-SECURITY"
+        ).one()
+        assert payment.status == "failed"
+        assert payment.failed_reason == "Insufficient funds"
+
+
+def test_school_intasend_checkout_and_webhook_activation(client, monkeypatch):
+    monkeypatch.setenv("INTASEND_WEBHOOK_CHALLENGE", "school-challenge")
+    client.application.config.update(
+        INTASEND_PUBLISHABLE_KEY="publishable",
+        INTASEND_SECRET_KEY="school-secret",
+        INTASEND_WEBHOOK_CHALLENGE="school-challenge",
+        INTASEND_TEST_MODE=True,
+    )
+
+    def fake_post(url, headers, json, timeout):
+        return type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "invoice_id": "INV-SCHOOL-001",
+                "checkout_request_id": "CHK-SCHOOL-001",
+            },
+        })()
+
+    monkeypatch.setattr("app.requests.post", fake_post)
+    with client.application.app_context():
+        school = School(
+            name="Checkout Academy",
+            code="CHECKOUT01",
+            curriculum_focus="Both",
+            student_limit=250,
+            max_seats=250,
+            is_active=True,
+        )
+        db.session.add(school)
+        db.session.flush()
+        administrator = User(
+            full_name="Checkout Admin",
+            email="checkout.admin@example.test",
+            role="school_admin",
+            school_id=school.id,
+            is_active=True,
+        )
+        administrator.set_password("School@2026!")
+        school.created_by_id = administrator.id
+        db.session.add(administrator)
+        db.session.commit()
+
+    login(client, "checkout.admin@example.test", "School@2026!")
+    checkout = client.post(
+        "/school/checkout",
+        data={
+            "subscription_tier": "Campus Pro",
+            "billing_period": "annual",
+            "method": "mpesa",
+            "phone_number": "0112345678",
+        },
+    )
+    assert checkout.status_code == 200
+    api_ref = checkout.get_json()["api_ref"]
+    with client.application.app_context():
+        payment = SchoolPayment.query.filter_by(api_ref=api_ref).one()
+        assert payment.status == "pending"
+        assert payment.phone_number == "254112345678"
+
+    webhook = client.post(
+        "/webhooks/intasend",
+        json={
+            "challenge": "school-challenge",
+            "api_ref": api_ref,
+            "invoice_id": "INV-SCHOOL-001",
+            "state": "COMPLETE",
+            "mpesa_reference": "SCHOOL123",
+        },
+    )
+    assert webhook.status_code == 200
+    with client.application.app_context():
+        payment = SchoolPayment.query.filter_by(api_ref=api_ref).one()
+        school = db.session.get(School, payment.school_id)
+        assert payment.status == "approved"
+        assert payment.mpesa_receipt == "SCHOOL123"
+        assert school.is_active
+        assert school.subscription_tier == "Campus Pro"
+        assert school.max_seats == 1500
+        assert school.subscription_expires_at is not None
     client.get("/logout")
     login(client)
     assert b"Study materials" in client.get("/dashboard").data

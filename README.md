@@ -126,7 +126,16 @@ Principals can register a school and workspace at `/schools`. Starter School wor
 
 Tutors can create small-group tuition sessions from `/tutor/studio`; learners and parents book a place in their chosen local time zone and join the shared classroom link. Group capacity is enforced alongside the existing 1-on-1 booking workflow.
 
-The M-Pesa instructions use Paybill **522522**, Account **7971204**. Learners submit the transaction code and an administrator activates the plan after confirming the payment. Configure `INTASEND_PAYMENT_LINK` for the card/IntaSend checkout option and `PAYPAL_ME_URL` for PayPal. External checkout links are provider-managed; submitted external payments remain pending until an administrator confirms payment and activates the plan.
+Parents and school administrators can initiate automatic M-Pesa STK Push or IntaSend card checkout from `/parent/checkout` and `/school/checkout`. The app saves a pending billing record with a unique `api_ref`, calls IntaSend, and activates the linked learner or school subscription when the signed webhook reports `COMPLETE`. Configure these deployment variables:
+
+- `INTASEND_PUBLISHABLE_KEY`: IntaSend public key.
+- `INTASEND_SECRET_KEY`: IntaSend secret key used for API calls and webhook HMAC verification.
+- `INTASEND_WEBHOOK_CHALLENGE`: secret challenge value expected in webhook JSON.
+- `INTASEND_TEST_MODE`: `true` for IntaSend test transactions, `false` for live payments.
+- `INTASEND_PAYMENT_LINK`: optional hosted-checkout fallback for local development.
+- `PAYPAL_ME_URL`: optional PayPal fallback.
+
+Configure the IntaSend callback URL as `https://<your-domain>/webhooks/intasend`. The webhook verifies the challenge and optional HMAC signature, processes each `api_ref`/`invoice_id` once, and stores the raw payload for audit. `/admin/payments` retains manual review and re-verification fallback tools.
 
 Plans are configured in `app.py` in USD and KES. Configure payment providers and account credentials in the deployment environment, never in source control.
 

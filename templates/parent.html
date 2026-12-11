@@ -81,6 +81,17 @@
                 <p>{{ report.subscription.plan_name }}</p>
                 <small>{% if report.subscription.renews_at %}Renews {{ report.subscription.renews_at.strftime('%B %d, %Y') }}{% else %}No renewal date set{% endif %}</small>
               {% else %}<p>No active subscription is linked to this learner.</p><span class="subscription-status status-pending"><i></i>Not active</span>{% endif %}
+              {% if current_user.role == 'parent' %}
+              <form method="post" action="{{ url_for('parent_checkout') }}" class="checkout-status-form" data-payment-status-form>
+                <input type="hidden" name="student_id" value="{{ report.user.id }}">
+                <label>Plan<select name="plan_key"><option value="standard">Standard</option><option value="diaspora">Diaspora</option></select></label>
+                <label>Billing period<select name="billing_period"><option value="monthly">Monthly</option><option value="termly">Termly</option><option value="annual">Annual</option></select></label>
+                <label>Method<select name="method"><option value="mpesa">M-Pesa STK Push</option><option value="card">IntaSend card</option></select></label>
+                <label>Phone number<input name="phone_number" placeholder="0712345678"></label>
+                <button class="button button-green">Pay securely</button>
+                <p class="checkout-status-message" role="status"></p>
+              </form>
+              {% endif %}
             </section>
           </div>
         </section>

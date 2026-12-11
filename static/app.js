@@ -1,4 +1,52 @@
 document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll("[data-payment-status-form]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const message = form.querySelector(".checkout-status-message");
+      const button = form.querySelector('button[type="submit"], button:not([type])');
+      button.disabled = true;
+      message.textContent = "Waiting for M-Pesa PIN confirmation...";
+      try {
+        const response = await fetch(form.action, {
+          method: "POST",
+          headers: { "X-Requested-With": "XMLHttpRequest" },
+          body: new FormData(form),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Payment failed.");
+        if (data.redirect_url) {
+          window.location.assign(data.redirect_url);
+          return;
+        }
+        const started = Date.now();
+        const poll = async () => {
+          const statusResponse = await fetch(`/api/payments/status/${data.api_ref}`);
+          const status = await statusResponse.json();
+          if (status.status === "approved") {
+            message.textContent = "Payment approved. Refreshing...";
+            window.location.reload();
+            return;
+          }
+          if (status.status === "failed") {
+            message.textContent = status.failed_reason || "Payment failed.";
+            button.disabled = false;
+            return;
+          }
+          if (Date.now() - started >= 60000) {
+            message.textContent = "Payment is still pending. Check /admin/payments or try again.";
+            button.disabled = false;
+            return;
+          }
+          window.setTimeout(poll, 3000);
+        };
+        poll();
+      } catch (error) {
+        message.textContent = error.message;
+        button.disabled = false;
+      }
+    });
+  });
+
   document.querySelectorAll("[data-school-open]").forEach((button) => {
     button.addEventListener("click", () => {
       document.querySelector(`#${button.dataset.schoolOpen}`)?.showModal();

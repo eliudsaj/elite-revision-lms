@@ -23,7 +23,7 @@
   <div class="payment-review-list">
     {% for payment in payments %}
     <article class="panel payment-review-card">
-      <div><span class="publish-state {{ 'is-published' if payment.status == 'approved' else '' }}">{{ payment.status|capitalize }}</span><h2>{{ payment.plan_name }}</h2><p>{{ payment.student.full_name }} · {{ payment.student.email }}</p><div class="credentials-grid"><div><small>Method</small><strong>{{ payment.payment_method|capitalize }}</strong></div><div><small>Amount</small><strong>${{ '%.2f'|format(payment.amount_usd) }} USD / KES {{ '%.0f'|format(payment.amount_kes) }}</strong></div><div><small>Reference</small><strong>{{ payment.transaction_code or 'External checkout' }}</strong></div><div><small>Notes</small><strong>{{ payment.admin_notes or '—' }}</strong></div></div></div>
+      <div><span class="publish-state {{ 'is-published' if payment.status == 'approved' else '' }}">{{ payment.status|capitalize }}</span><h2>{{ payment.plan_name }}</h2><p>{{ payment.student.full_name }} · {{ payment.student.email }}</p><div class="credentials-grid"><div><small>Provider</small><strong>{{ payment.provider|replace('_', ' ')|title }}</strong></div><div><small>API reference</small><strong>{{ payment.api_ref or '—' }}</strong></div><div><small>MPesa receipt</small><strong>{{ payment.mpesa_receipt or '—' }}</strong></div><div><small>Phone</small><strong>{{ payment.phone_number or '—' }}</strong></div><div><small>Method</small><strong>{{ payment.payment_method|capitalize }}</strong></div><div><small>Amount</small><strong>${{ '%.2f'|format(payment.amount_usd) }} USD / KES {{ '%.0f'|format(payment.amount_kes) }}</strong></div><div><small>Reference</small><strong>{{ payment.transaction_code or 'External checkout' }}</strong></div><div><small>Notes</small><strong>{{ payment.admin_notes or '—' }}</strong></div></div></div>
       <details><summary>Edit payment</summary><form method="post" action="{{ url_for('edit_admin_payment', payment_id=payment.id) }}" class="builder-fields">
         <label>Status<select name="status"><option value="pending" {{ 'selected' if payment.status == 'pending' else '' }}>Pending</option><option value="approved" {{ 'selected' if payment.status == 'approved' else '' }}>Approved</option><option value="rejected" {{ 'selected' if payment.status == 'rejected' else '' }}>Rejected</option><option value="refunded" {{ 'selected' if payment.status == 'refunded' else '' }}>Refunded</option></select></label>
         <label>Currency<select name="currency"><option value="KES" {{ 'selected' if payment.currency == 'KES' else '' }}>KES</option><option value="USD" {{ 'selected' if payment.currency == 'USD' else '' }}>USD</option></select></label>
@@ -32,10 +32,21 @@
         <label>Admin notes<textarea name="admin_notes" rows="2">{{ payment.admin_notes }}</textarea></label>
         <button class="button button-outline button-small">Save payment</button>
       </form></details>
-      {% if payment.status == 'pending' %}<form method="post" action="{{ url_for('approve_payment', payment_id=payment.id) }}"><button class="button button-green">Approve &amp; activate plan</button></form>{% endif %}
+      {% if payment.status == 'pending' %}<form method="post" action="{{ url_for('approve_payment', payment_id=payment.id) }}"><button class="button button-green">Re-verify / Manual approve</button></form>{% endif %}
       {% if current_user.role == 'system_admin' and payment.status != 'approved' %}<button type="button" class="button button-danger button-small" data-admin-confirm data-confirm-action="{{ url_for('delete_admin_payment', payment_id=payment.id) }}" data-confirm-message="Delete erroneous payment {{ payment.id }}?">Delete record</button>{% endif %}
     </article>
     {% else %}<div class="panel empty-state"><h3>No payment submissions.</h3></div>{% endfor %}
   </div>
+  {% if school_payments %}
+  <h2>School billing records</h2>
+  <div class="payment-review-list">
+    {% for payment in school_payments %}
+    <article class="panel payment-review-card">
+      <div><span class="publish-state {{ 'is-published' if payment.status == 'approved' else '' }}">{{ payment.status|capitalize }}</span><h2>{{ payment.school.name }} · {{ payment.subscription_tier }}</h2><div class="credentials-grid"><div><small>Provider</small><strong>{{ payment.provider|replace('_', ' ')|title }}</strong></div><div><small>API reference</small><strong>{{ payment.api_ref or '—' }}</strong></div><div><small>MPesa receipt</small><strong>{{ payment.mpesa_receipt or '—' }}</strong></div><div><small>Phone</small><strong>{{ payment.phone_number or '—' }}</strong></div><div><small>Amount</small><strong>${{ '%.2f'|format(payment.amount_usd) }} USD / KES {{ '%.0f'|format(payment.amount_kes) }}</strong></div><div><small>Period</small><strong>{{ payment.billing_period|title }}</strong></div></div></div>
+      {% if payment.status in ['pending','awaiting_checkout'] %}<form method="post" action="{{ url_for('approve_school_payment', payment_id=payment.id) }}"><button class="button button-green">Re-verify / Manual approve</button></form>{% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
 </section>
 {% endblock %}
