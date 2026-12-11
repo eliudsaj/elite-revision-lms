@@ -11,9 +11,11 @@ from app import (
     AssignmentSubmission,
     CURRICULUM_TAXONOMY,
     Course,
+    ClassMembership,
     ExamAttempt,
     GroupTuitionBooking,
     Lesson,
+    LessonProgress,
     ResourceItem,
     ResourceUsage,
     QuizQuestion,
@@ -2336,7 +2338,7 @@ def test_school_mpay_request_approval_activates_tier(client):
         assert payment.amount_usd > 1000
         assert payment.amount_kes > 100000
         payment_id = payment.id
-    client.get("/logout")
+    client.post("/logout")
     login(client, "admin@eliterevision.test")
     response = client.post(
         f"/admin/school-payments/{payment_id}/approve", follow_redirects=True
@@ -2348,3 +2350,208 @@ def test_school_mpay_request_approval_activates_tier(client):
         assert school.subscription_tier == "Campus Pro"
         assert school.subscription_period == "annual"
         assert school.student_limit == 1500
+
+
+def test_school_workspace_crud_seat_limit_and_tenant_isolation(client):
+    with client.application.app_context():
+        school = School(
+            name="Tenant School",
+            code="TENANT001",
+            curriculum_focus="Both",
+            student_limit=2,
+            is_active=True,
+            subscription_tier="Campus Pro",
+        )
+        db.session.add(school)
+        db.session.flush()
+        admin = User(
+            full_name="Tenant Admin",
+            email="tenant.admin@example.test",
+            role="school_admin",
+            school_id=school.id,
+            is_active=True,
+        )
+        admin.set_password("School@2026!")
+        teacher = User(
+            full_name="Tenant Teacher",
+            email="tenant.teacher@example.test",
+            role="school_teacher",
+            school_id=school.id,
+            is_active=True,
+        )
+        teacher.set_password("Teach@2026!")
+        db.session.add_all([admin, teacher])
+        db.session.flush()
+        school.created_by_id = admin.id
+        db.session.commit()
+        school_id = school.id
+        admin_id = admin.id
+        teacher_id = teacher.id
+
+    login(client, "tenant.admin@example.test", "School@2026!")
+    create_teacher = client.post(
+        "/school-admin",
+        data={
+            "action": "create_teacher",
+            "full_name": "New Teacher",
+            "email": "new.teacher@example.test",
+            "subject_specialization": "Mathematics",
+            "password": "Teach@2026!",
+        },
+        follow_redirects=True,
+    )
+    assert create_teacher.status_code == 200
+    with client.application.app_context():
+        new_teacher = User.query.filter_by(
+            email="new.teacher@example.test"
+        ).one()
+        new_teacher_id = new_teacher.id
+        assert new_teacher.school_id == school_id
+
+    edit_teacher = client.post(
+        "/school-admin",
+        data={
+            "action": "edit_teacher",
+            "teacher_id": str(new_teacher_id),
+            "full_name": "Updated Teacher",
+            "subject_specialization": "Physics",
+            "password": "",
+        },
+        follow_redirects=True,
+    )
+    assert edit_teacher.status_code == 200
+
+    create_class = client.post(
+        "/school-admin",
+        data={
+            "action": "create_class",
+            "name": "Grade 8 Red",
+            "grade": "Grade 8",
+            "curriculum": "Kenya CBC",
+            "teacher_id": str(new_teacher_id),
+        },
+        follow_redirects=True,
+    )
+    assert create_class.status_code == 200
+    with client.application.app_context():
+        school_class = SchoolClass.query.filter_by(
+            school_id=school_id, name="Grade 8 Red"
+        ).one()
+        class_id = school_class.id
+
+    for index in range(3):
+        response = client.post(
+            "/school-admin",
+            data={
+                "action": "enrol_learner",
+                "full_name": f"Learner {index}",
+                "email": f"learner{index}@example.test",
+                "password": "Learn@2026!",
+                "curriculum": "Kenya CBC",
+                "grade_level": "Grade 8",
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+    with client.application.app_context():
+        assert User.query.filter_by(
+            school_id=school_id, role="student", is_active=True
+        ).count() == 2
+        learner = User.query.filter_by(
+            email="learner1@example.test"
+        ).one()
+        learner_id = learner.id
+
+    client.post("/logout")
+    login(client, "tenant.teacher@example.test", "Teach@2026!")
+    own_class = client.post(
+        "/school-admin",
+        data={
+            "action": "create_class",
+            "name": "Teacher Class",
+            "grade": "Grade 8",
+            "curriculum": "Kenya CBC",
+        },
+        follow_redirects=True,
+    )
+    assert own_class.status_code == 200
+    with client.application.app_context():
+        teacher_class = SchoolClass.query.filter_by(
+            school_id=school_id, name="Teacher Class"
+        ).one()
+        teacher_class_id = teacher_class.id
+
+    add_to_class = client.post(
+        "/school-admin",
+        data={
+            "action": "add_to_class",
+            "class_id": str(teacher_class_id),
+            "learner_id": str(learner_id),
+        },
+        follow_redirects=True,
+    )
+    assert add_to_class.status_code == 200
+    with client.application.app_context():
+        assert ClassMembership.query.filter_by(
+            class_id=teacher_class_id, learner_id=learner_id
+        ).one()
+
+    forbidden_teacher = client.post(
+        "/school-admin",
+        data={
+            "action": "create_teacher",
+            "full_name": "Forbidden",
+            "email": "forbidden@example.test",
+            "password": "Teach@2026!",
+        },
+    )
+    assert forbidden_teacher.status_code == 403
+
+    cross_school = client.post(
+        "/school-admin",
+        data={
+            "action": "edit_class",
+            "class_id": str(class_id),
+            "name": "Cross school edit",
+            "grade": "Grade 8",
+            "curriculum": "Kenya CBC",
+        },
+    )
+    assert cross_school.status_code == 403
+
+    assignment = client.post(
+        "/school-admin",
+        data={
+            "action": "assign",
+            "class_id": str(teacher_class_id),
+            "title": "Teacher assignment",
+            "instructions": "Complete the revision.",
+            "course_id": "",
+            "resource_id": "",
+            "question_text": "1 + 1?",
+            "option_a": "1",
+            "option_b": "2",
+            "option_c": "3",
+            "option_d": "4",
+            "correct_option": "B",
+        },
+        follow_redirects=True,
+    )
+    assert assignment.status_code == 200
+    with client.application.app_context():
+        school_assignment = SchoolAssignment.query.filter_by(
+            school_id=school_id, title="Teacher assignment"
+        ).one()
+        assignment_id = school_assignment.id
+
+    delete_assignment = client.post(
+        "/school-admin",
+        data={
+            "action": "delete_assignment",
+            "assignment_id": str(assignment_id),
+        },
+        follow_redirects=True,
+    )
+    assert delete_assignment.status_code == 200
+    with client.application.app_context():
+        assert db.session.get(SchoolAssignment, assignment_id) is None

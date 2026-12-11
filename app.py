@@ -480,6 +480,7 @@ class User(UserMixin, db.Model):
     parent_id = db.Column(db.Integer, db.ForeignKey("users.id"))
     school_id = db.Column(db.Integer, db.ForeignKey("schools.id"), index=True)
     class_stream = db.Column(db.String(100))
+    subject_specialization = db.Column(db.String(160))
     parent = db.relationship("User", remote_side=[id], backref="children")
     school = db.relationship("School", foreign_keys=[school_id], back_populates="members")
     enrolled_courses = db.relationship(
@@ -858,6 +859,25 @@ class SchoolClass(db.Model):
     teacher = db.relationship("User")
     __table_args__ = (
         UniqueConstraint("school_id", "name", name="uq_school_class_name"),
+    )
+
+
+class ClassMembership(db.Model):
+    __tablename__ = "class_memberships"
+    id = db.Column(db.Integer, primary_key=True)
+    class_id = db.Column(
+        db.Integer, db.ForeignKey("school_classes.id"), nullable=False, index=True
+    )
+    learner_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), nullable=False, index=True
+    )
+    joined_at = db.Column(
+        db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    school_class = db.relationship("SchoolClass", backref="memberships")
+    learner = db.relationship("User", backref="class_memberships")
+    __table_args__ = (
+        UniqueConstraint("class_id", "learner_id", name="uq_class_membership"),
     )
 
 
@@ -2342,6 +2362,7 @@ def create_app(test_config=None):
 
     @app.route("/school-admin", methods=["GET", "POST"])
     @login_required
+    @csrf_protected
     def school_admin():
         if current_user.role not in {
             "school_admin", "tutor", "school_teacher"
@@ -2351,17 +2372,40 @@ def create_app(test_config=None):
         if not school:
             abort(404)
         is_principal = current_user.role == "school_admin"
+        is_teacher = current_user.role == "school_teacher"
+
+        def school_class_or_404(class_id):
+            school_class = db.session.get(SchoolClass, class_id)
+            if (
+                school_class is None
+                or school_class.school_id != school.id
+            ):
+                abort(404)
+            if is_teacher and school_class.teacher_id != current_user.id:
+                abort(403)
+            return school_class
+
+        def school_learner_or_404(learner_id):
+            learner = db.session.get(User, learner_id)
+            if (
+                learner is None
+                or learner.school_id != school.id
+                or learner.role != "student"
+            ):
+                abort(404)
+            return learner
+
         if request.method == "POST":
             action = request.form.get("action", "")
             if action == "create_class":
-                if not is_principal:
-                    abort(403)
                 name = request.form.get("name", "").strip()
                 grade = request.form.get("grade", "").strip()
                 curriculum = request.form.get("curriculum", "")
                 teacher_value = request.form.get("teacher_id", "")
                 teacher = None
                 if teacher_value:
+                    if not is_principal:
+                        abort(403)
                     teacher = User.query.filter(
                         User.id == (
                             int(teacher_value) if teacher_value.isdigit() else -1
@@ -2376,7 +2420,11 @@ def create_app(test_config=None):
                     return redirect(url_for("school_admin"))
                 db.session.add(SchoolClass(
                     school_id=school.id, name=name[:100], grade=grade[:40],
-                    curriculum=curriculum, teacher_id=teacher.id if teacher else None,
+                    curriculum=curriculum,
+                    teacher_id=(
+                        teacher.id if teacher else
+                        current_user.id if is_teacher else None
+                    ),
                 ))
                 try:
                     db.session.commit()
@@ -2386,12 +2434,222 @@ def create_app(test_config=None):
                     return redirect(url_for("school_admin"))
                 flash("Class or stream created.", "success")
                 return redirect(url_for("school_admin"))
+            if action == "edit_class":
+                school_class = school_class_or_404(
+                    request.form.get("class_id", type=int)
+                )
+                name = request.form.get("name", "").strip()
+                grade = request.form.get("grade", "").strip()
+                curriculum = request.form.get("curriculum", "")
+                if not name or not grade or curriculum not in {
+                    "Cambridge International", "Kenya CBC"
+                }:
+                    flash("Enter a valid class name, grade and curriculum.", "error")
+                    return redirect(url_for("school_admin"))
+                teacher_id = request.form.get("teacher_id", type=int)
+                if is_principal and teacher_id:
+                    teacher = User.query.filter(
+                        User.id == teacher_id,
+                        User.school_id == school.id,
+                        User.role.in_(["tutor", "school_teacher"]),
+                    ).first()
+                    if teacher is None:
+                        abort(404)
+                    school_class.teacher_id = teacher.id
+                school_class.name = name[:100]
+                school_class.grade = grade[:40]
+                school_class.curriculum = curriculum
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    flash("A class with that name already exists.", "error")
+                    return redirect(url_for("school_admin"))
+                flash("Class or stream updated.", "success")
+                return redirect(url_for("school_admin"))
+            if action == "delete_class":
+                school_class = school_class_or_404(
+                    request.form.get("class_id", type=int)
+                )
+                ClassMembership.query.filter_by(
+                    class_id=school_class.id
+                ).delete(synchronize_session=False)
+                SchoolAssignment.query.filter_by(
+                    class_id=school_class.id
+                ).delete(synchronize_session=False)
+                db.session.delete(school_class)
+                db.session.commit()
+                flash("Class or stream deleted.", "success")
+                return redirect(url_for("school_admin"))
+            if action == "create_teacher":
+                if not is_principal:
+                    abort(403)
+                email = request.form.get("email", "").strip().lower()
+                full_name = request.form.get("full_name", "").strip()
+                password = request.form.get("password", "")
+                if (
+                    not email or not full_name
+                    or len(password) < 8
+                    or User.query.filter_by(email=email).first()
+                ):
+                    flash("Enter a unique teacher email, name and password of 8+ characters.", "error")
+                    return redirect(url_for("school_admin"))
+                teacher = User(
+                    full_name=full_name[:120],
+                    email=email,
+                    role="school_teacher",
+                    school_id=school.id,
+                    subject_specialization=request.form.get(
+                        "subject_specialization", ""
+                    ).strip()[:160],
+                )
+                teacher.set_password(password)
+                db.session.add(teacher)
+                db.session.commit()
+                flash("School teacher account created.", "success")
+                return redirect(url_for("school_admin"))
+            if action in {"edit_teacher", "deactivate_teacher"}:
+                if not is_principal:
+                    abort(403)
+                teacher = db.session.get(
+                    User, request.form.get("teacher_id", type=int)
+                )
+                if (
+                    teacher is None
+                    or teacher.school_id != school.id
+                    or teacher.role != "school_teacher"
+                ):
+                    abort(404)
+                if action == "deactivate_teacher":
+                    teacher.is_active = False
+                    db.session.commit()
+                    flash("School teacher deactivated.", "success")
+                    return redirect(url_for("school_admin"))
+                teacher.full_name = request.form.get(
+                    "full_name", ""
+                ).strip()[:120]
+                teacher.subject_specialization = request.form.get(
+                    "subject_specialization", ""
+                ).strip()[:160]
+                if request.form.get("password"):
+                    teacher.set_password(request.form["password"])
+                db.session.commit()
+                flash("School teacher updated.", "success")
+                return redirect(url_for("school_admin"))
+            if action == "enrol_learner":
+                if not is_principal:
+                    abort(403)
+                learner_code = request.form.get("learner_code", "").strip()
+                learner = User.query.filter_by(
+                    student_link_code=learner_code,
+                    role="student",
+                ).first() if learner_code else None
+                if learner_code and learner is None:
+                    flash("That learner code was not found.", "error")
+                    return redirect(url_for("school_admin"))
+                if learner is None:
+                    email = request.form.get("email", "").strip().lower()
+                    password = request.form.get("password", "")
+                    if (
+                        not email or not request.form.get("full_name", "").strip()
+                        or len(password) < 8
+                        or User.query.filter_by(email=email).first()
+                    ):
+                        flash("Enter a unique learner email, name and password.", "error")
+                        return redirect(url_for("school_admin"))
+                    learner = User(
+                        full_name=request.form["full_name"].strip()[:120],
+                        email=email,
+                        role="student",
+                    )
+                    learner.set_password(password)
+                    db.session.add(learner)
+                    db.session.flush()
+                    learner.student_link_code = new_student_link_code()
+                active_seats = User.query.filter_by(
+                    school_id=school.id, role="student", is_active=True
+                ).count()
+                if learner.school_id != school.id and active_seats >= school.student_limit:
+                    flash("This school has reached its active seat limit.", "error")
+                    return redirect(url_for("school_admin"))
+                learner.school_id = school.id
+                learner.curriculum = request.form.get("curriculum", "") or None
+                learner.grade_level = request.form.get("grade_level", "").strip() or None
+                learner.exam_centre_access = (
+                    request.form.get("exam_centre_access") == "on"
+                )
+                db.session.commit()
+                flash("Learner enrolled.", "success")
+                return redirect(url_for("school_admin"))
+            if action in {"edit_learner", "remove_learner"}:
+                learner = school_learner_or_404(
+                    request.form.get("learner_id", type=int)
+                )
+                if action == "remove_learner":
+                    if not is_principal:
+                        abort(403)
+                    learner.school_id = None
+                    learner.class_stream = None
+                    ClassMembership.query.filter_by(
+                        learner_id=learner.id
+                    ).delete(synchronize_session=False)
+                    db.session.commit()
+                    flash("Learner removed from the school.", "success")
+                    return redirect(url_for("school_admin"))
+                learner.full_name = request.form.get(
+                    "full_name", learner.full_name
+                ).strip()[:120]
+                learner.curriculum = request.form.get(
+                    "curriculum", ""
+                ).strip() or learner.curriculum
+                learner.grade_level = request.form.get(
+                    "grade_level", ""
+                ).strip() or learner.grade_level
+                learner.exam_centre_access = (
+                    request.form.get("exam_centre_access") == "on"
+                )
+                db.session.commit()
+                flash("Learner details updated.", "success")
+                return redirect(url_for("school_admin"))
+            if action in {"add_to_class", "remove_from_class", "bulk_assign"}:
+                class_id = request.form.get("class_id", type=int)
+                school_class = school_class_or_404(class_id)
+                learner_ids = [
+                    int(value)
+                    for value in request.form.getlist("learner_ids")
+                    if value.isdigit()
+                ]
+                if action == "add_to_class":
+                    learner_ids = [request.form.get("learner_id", type=int)]
+                if action == "remove_from_class":
+                    learner_ids = [request.form.get("learner_id", type=int)]
+                for learner_id in learner_ids:
+                    if learner_id is None:
+                        continue
+                    learner = school_learner_or_404(learner_id)
+                    membership = ClassMembership.query.filter_by(
+                        class_id=school_class.id,
+                        learner_id=learner.id,
+                    ).first()
+                    if action == "remove_from_class":
+                        if membership:
+                            db.session.delete(membership)
+                    elif membership is None:
+                        db.session.add(ClassMembership(
+                            class_id=school_class.id,
+                            learner_id=learner.id,
+                        ))
+                db.session.commit()
+                flash("Class roster updated.", "success")
+                return redirect(url_for("school_admin"))
             if action == "assign":
                 class_id = request.form.get("class_id", "")
                 school_class = SchoolClass.query.filter_by(
                     id=int(class_id) if class_id.isdigit() else -1,
                     school_id=school.id,
                 ).first_or_404()
+                if is_teacher and school_class.teacher_id != current_user.id:
+                    abort(403)
                 course_id = request.form.get("course_id", "").strip()
                 course = None
                 if course_id:
@@ -2482,15 +2740,52 @@ def create_app(test_config=None):
                 db.session.commit()
                 flash("Homework or CBT assessment assigned to the class.", "success")
                 return redirect(url_for("school_admin"))
+            if action in {"edit_assignment", "delete_assignment"}:
+                assignment = db.session.get(
+                    SchoolAssignment,
+                    request.form.get("assignment_id", type=int),
+                )
+                if (
+                    assignment is None
+                    or assignment.school_id != school.id
+                ):
+                    abort(404)
+                school_class_or_404(assignment.class_id)
+                if action == "delete_assignment":
+                    db.session.delete(assignment)
+                    db.session.commit()
+                    flash("Assignment deleted.", "success")
+                    return redirect(url_for("school_admin"))
+                assignment.title = request.form.get(
+                    "title", assignment.title
+                ).strip()[:180]
+                assignment.instructions = request.form.get(
+                    "instructions", ""
+                ).strip()
+                due_raw = request.form.get("due_at", "").strip()
+                assignment.due_at = (
+                    datetime.fromisoformat(due_raw) if due_raw else None
+                )
+                db.session.commit()
+                flash("Assignment updated.", "success")
+                return redirect(url_for("school_admin"))
             abort(400)
 
-        classes = SchoolClass.query.filter_by(school_id=school.id).order_by(
+        class_query = SchoolClass.query.filter_by(school_id=school.id)
+        if is_teacher:
+            class_query = class_query.filter_by(teacher_id=current_user.id)
+        classes = class_query.order_by(
             SchoolClass.grade, SchoolClass.name
         ).all()
         members = User.query.filter_by(school_id=school.id).order_by(
             User.role, User.full_name
         ).all()
-        assignments = SchoolAssignment.query.filter_by(school_id=school.id).order_by(
+        assignment_query = SchoolAssignment.query.filter_by(school_id=school.id)
+        if is_teacher:
+            assignment_query = assignment_query.filter(
+                SchoolAssignment.class_id.in_([item.id for item in classes])
+            )
+        assignments = assignment_query.order_by(
             SchoolAssignment.created_at.desc()
         ).all()
         courses = Course.query.filter(
@@ -2522,6 +2817,37 @@ def create_app(test_config=None):
             member for member in members
             if member.role in {"tutor", "school_teacher"}
         ]
+        learners = [
+            member for member in members if member.role == "student"
+        ]
+        memberships = {
+            membership.learner_id: membership.school_class
+            for membership in ClassMembership.query.join(SchoolClass).filter(
+                SchoolClass.school_id == school.id
+            ).all()
+        }
+        progress = {}
+        recent_attempts = {}
+        for learner in learners:
+            completed_lessons = LessonProgress.query.filter_by(
+                student_id=learner.id
+            ).count()
+            attempts = ExamAttempt.query.filter_by(student_id=learner.id).all()
+            progress[learner.id] = {
+                "completed_lessons": completed_lessons,
+                "average": (
+                    round(sum(attempt.score_percent for attempt in attempts)
+                          / len(attempts), 1)
+                    if attempts else 0
+                ),
+                "last_active": max(
+                    (
+                        attempt.completed_at for attempt in attempts
+                    ),
+                    default=None,
+                ),
+            }
+            recent_attempts[learner.id] = attempts[-5:]
         markbook = {
             assignment.id: AssignmentSubmission.query.filter_by(
                 assignment_id=assignment.id
@@ -2539,6 +2865,11 @@ def create_app(test_config=None):
             teachers=teachers,
             markbook=markbook,
             is_principal=is_principal,
+            is_teacher=is_teacher,
+            learners=learners,
+            memberships=memberships,
+            progress=progress,
+            recent_attempts=recent_attempts,
         )
 
     @app.route("/school/assignments/<int:assignment_id>", methods=["GET", "POST"])
@@ -4807,6 +5138,7 @@ def create_app(test_config=None):
                 "curriculum": "VARCHAR(40)",
                 "grade_level": "VARCHAR(80)",
                 "exam_centre_access": "BOOLEAN NOT NULL DEFAULT FALSE",
+                "subject_specialization": "VARCHAR(160)",
                 "student_link_code": "VARCHAR(64)",
                 "school_id": "INTEGER REFERENCES schools(id)",
                 "class_stream": "VARCHAR(100)",
@@ -4875,6 +5207,11 @@ def create_app(test_config=None):
             "school_assignments": {
                 "questions_json": "JSON NOT NULL DEFAULT '[]'",
                 "resource_id": "INTEGER REFERENCES resource_items(id) ON DELETE SET NULL",
+            },
+            "class_memberships": {
+                "class_id": "INTEGER REFERENCES school_classes(id)",
+                "learner_id": "INTEGER REFERENCES users(id)",
+                "joined_at": "DATETIME",
             },
         }
         with db.engine.begin() as connection:

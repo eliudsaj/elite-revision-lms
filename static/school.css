@@ -1,0 +1,31 @@
+.school-admin-page{padding:24px}
+.school-admin-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}
+.school-admin-kpis article{padding:18px}
+.school-admin-kpis strong{display:block;font-size:1.55rem;margin-top:6px}
+.school-class-list,.school-assignment-list,.school-member-list{display:grid;gap:10px}
+.school-class-list article,.school-assignment-list article,.school-member-list article{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px;border:1px solid #e3e7ed;border-radius:12px}
+.school-class-list article>div,.school-assignment-list article>div,.school-member-list article>div{display:grid;gap:3px}
+.school-action-group{display:flex;gap:7px;flex-wrap:wrap}
+.school-filter-bar{display:grid;grid-template-columns:2fr repeat(3,1fr);gap:10px;margin:16px 0}
+.school-filter-bar input,.school-filter-bar select,.school-assignment-form input,.school-assignment-form select,.school-assignment-form textarea{width:100%}
+.table-scroll{overflow-x:auto}
+.school-table{width:100%;border-collapse:collapse;min-width:980px}
+.school-table th,.school-table td{padding:12px;border-bottom:1px solid #e6eaf0;text-align:left}
+.school-table th{background:#f7f8fa;color:#42526d;font-size:.82rem;text-transform:uppercase}
+.school-table td small{display:block;color:#758095}
+.school-dialog{width:min(620px,calc(100% - 24px));border:0;border-radius:16px;padding:24px;box-shadow:0 24px 70px rgba(16,29,54,.28)}
+.school-dialog::backdrop{background:rgba(16,29,54,.58)}
+.school-dialog form:not(.dialog-close-form){display:grid;gap:12px}
+.school-dialog label{display:grid;gap:5px}
+.school-dialog input,.school-dialog select,.school-dialog textarea{width:100%}
+@media(max-width:767px){
+  .school-admin-page{padding:12px}
+  .school-admin-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .school-filter-bar{grid-template-columns:1fr}
+  .school-class-list article,.school-assignment-list article,.school-member-list article{align-items:flex-start;flex-direction:column}
+  .school-action-group{width:100%}
+  .school-action-group .button{flex:1}
+  .school-dialog{padding:18px}
+  .school-workspace-shell .app-sidebar{display:none}
+  .school-workspace-shell .dashboard-main{width:100%}
+}

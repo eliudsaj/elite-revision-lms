@@ -1,4 +1,132 @@
 document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll("[data-school-open]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelector(`#${button.dataset.schoolOpen}`)?.showModal();
+    });
+  });
+
+  document.querySelectorAll("[data-school-class-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelector("#class-action").value = "edit_class";
+      document.querySelector("#class-id").value = button.dataset.id;
+      document.querySelector("#class-name").value = button.dataset.name;
+      document.querySelector("#class-grade").value = button.dataset.grade;
+      document.querySelector("#class-curriculum").value = button.dataset.curriculum;
+      if (document.querySelector("#class-teacher")) {
+        document.querySelector("#class-teacher").value = button.dataset.teacher;
+      }
+      document.querySelector("#class-dialog-title").textContent = "Edit class";
+      document.querySelector("#class-dialog").showModal();
+    });
+  });
+
+  document.querySelectorAll("[data-school-teacher-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelector("#teacher-action").value = "edit_teacher";
+      document.querySelector("#teacher-id").value = button.dataset.id;
+      document.querySelector("#teacher-name").value = button.dataset.name;
+      document.querySelector("#teacher-specialization").value =
+        button.dataset.specialization;
+      document.querySelector("#teacher-email").closest("label").hidden = true;
+      document.querySelector("#teacher-dialog-title").textContent =
+        "Edit teacher";
+      document.querySelector("#teacher-dialog").showModal();
+    });
+
+    document.querySelectorAll("[data-school-learner-edit]").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.querySelector("#learner-edit-id").value = button.dataset.id;
+        document.querySelector("#learner-edit-name").value = button.dataset.name;
+        document.querySelector("#learner-edit-curriculum").value =
+          button.dataset.curriculum;
+        document.querySelector("#learner-edit-grade").value = button.dataset.grade;
+        document.querySelector("#learner-edit-exam").checked =
+          button.dataset.exam === "true";
+        document.querySelector("#learner-edit-dialog").showModal();
+      });
+    });
+
+    document.querySelectorAll("[data-school-progress]").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.querySelector("#progress-title").textContent =
+          `${button.dataset.name} — recent attempts`;
+        const container = document.querySelector("#progress-attempts");
+        container.replaceChildren();
+        const attempts = button.dataset.attempts.split("|").filter(Boolean);
+        if (!attempts.length) {
+          const empty = document.createElement("p");
+          empty.textContent = "No recent quiz or exam attempts.";
+          container.append(empty);
+        } else {
+          attempts.forEach((item) => {
+            const paragraph = document.createElement("p");
+            paragraph.textContent = item;
+            container.append(paragraph);
+          });
+        }
+        document.querySelector("#progress-dialog").showModal();
+      });
+    });
+  });
+
+  document.querySelectorAll("[data-school-assignment-edit]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelector("#assignment-id").value = button.dataset.id;
+      document.querySelector("#assignment-title").value = button.dataset.title;
+      document.querySelector("#assignment-instructions").value =
+        button.dataset.instructions;
+      document.querySelector("#assignment-due").value = button.dataset.due;
+      document.querySelector("#assignment-dialog").showModal();
+    });
+  });
+
+  document.querySelectorAll("[data-school-confirm]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const dialog = document.querySelector("#school-confirm-dialog");
+      document.querySelector("#school-confirm-message").textContent =
+        button.dataset.message;
+      document.querySelector("#school-confirm-form").action =
+        button.dataset.action;
+      document.querySelector("#confirm-action").value =
+        button.dataset.classId ? "delete_class" :
+        button.dataset.learnerId ? "remove_learner" :
+        button.dataset.teacherId ? "deactivate_teacher" :
+        "delete_assignment";
+      document.querySelector("#confirm-class-id").value =
+        button.dataset.classId || "";
+      document.querySelector("#confirm-learner-id").value =
+        button.dataset.learnerId || "";
+      document.querySelector("#confirm-teacher-id").value =
+        button.dataset.teacherId || "";
+      document.querySelector("#confirm-assignment-id").value =
+        button.dataset.assignmentId || "";
+      dialog.showModal();
+    });
+  });
+
+  const learnerSearch = document.querySelector("#learner-search");
+  const filterRows = () => {
+    const query = learnerSearch?.value.toLowerCase() || "";
+    const curriculum = document.querySelector("#curriculum-filter")?.value || "";
+    const grade = document.querySelector("#grade-filter")?.value || "";
+    const className = document.querySelector("#class-filter")?.value || "";
+    document.querySelectorAll(".school-table tbody tr[data-name]").forEach((row) => {
+      const text = `${row.dataset.name} ${row.dataset.code}`.toLowerCase();
+      row.hidden = !text.includes(query)
+        || (curriculum && !row.dataset.curriculum.includes(curriculum))
+        || (grade && row.dataset.grade !== grade)
+        || (className && row.dataset.class !== className);
+    });
+  };
+  ["learner-search", "curriculum-filter", "grade-filter", "class-filter"].forEach(
+    (id) => document.querySelector(`#${id}`)?.addEventListener("input", filterRows)
+  );
+  document.querySelector("#select-all-learners")?.addEventListener("change", (event) => {
+    document.querySelectorAll('.school-table input[name="learner_ids"]').forEach(
+      (input) => input.checked = event.target.checked
+    );
+  });
+
   const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
   if (csrfToken) {
     document.querySelectorAll('form[method="post"]').forEach((form) => {
