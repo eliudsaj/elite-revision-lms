@@ -39,6 +39,26 @@ The pre-deploy `flask --app app init-db` command creates/updates tables and crea
 
 The `/healthz` endpoint returns `{"status":"ok"}` without requiring a database query, so it can also be used with uptime monitors.
 
+### Cloudflare R2 material storage
+
+Tutor material uploads use Cloudflare R2 when all four of these variables are configured:
+
+- `R2_ACCOUNT_ID`: your Cloudflare account ID.
+- `R2_ACCESS_KEY_ID`: the R2 API token access key ID.
+- `R2_SECRET_ACCESS_KEY`: the R2 API token secret access key.
+- `R2_BUCKET_NAME`: the destination R2 bucket name.
+
+Set them in the local shell or `.env` file for development:
+
+```bash
+export R2_ACCOUNT_ID='your-account-id'
+export R2_ACCESS_KEY_ID='your-access-key-id'
+export R2_SECRET_ACCESS_KEY='your-secret-access-key'
+export R2_BUCKET_NAME='your-materials-bucket'
+```
+
+Render prompts for these values through `render.yaml` and keeps them out of Git. R2 is enabled only when all four values are non-empty. If they are absent, uploads continue to use `static/uploads/materials/` for local development and tests. Downloads remain authenticated: the app creates a short-lived presigned URL only after the existing learner/tutor access checks pass.
+
 ## Accounts and roles
 
 - Learners, parents, and tutors can register at `/register`. Passwords are securely hashed.
@@ -80,7 +100,7 @@ Verified tutors can be booked in a learner's selected local time zone. Session t
 
 Published courses are available at `/courses`, with curriculum tracks at `/cambridge` and `/cbc`; the first lesson in each published course is available as a free preview, including its PDF materials. Lesson pages provide instant practice feedback and worked explanations. Visitors can start a free five-question Cambridge or Kenya CBC diagnostic at `/practice` from `/courses` or `/exams`, then create an account to save progress. Full revision packs unlock with an eligible plan. `/exams` and `/examinations` list published timed exam courses.
 
-The open resource library is available at `/resources`. It includes free sample notes, worked examples, video tutorial collections, original topical drills and downloadable past-paper previews for all seeded curriculum bands. Full mock-paper banks and bundles are access-controlled by an active Standard/Diaspora plan or an active Campus Pro/Enterprise school workspace. Resource completion tracking contributes to the verified educator ledger; configure the optional royalty rates in the environment. Verified tutors publish sanitized notes, validated YouTube/Vimeo/MP4 links, multiple-choice topical tests, PDF notes and past papers from `/tutor/studio`. PDF, DOC and DOCX uploads are limited to 8 MB, stored under `static/uploads/materials/` with generated safe filenames, and served through an authenticated download route rather than the public static-file handler. Tutors can edit or delete their own published materials from the studio.
+The open resource library is available at `/resources`. It includes free sample notes, worked examples, video tutorial collections, original topical drills and downloadable past-paper previews for all seeded curriculum bands. Full mock-paper banks and bundles are access-controlled by an active Standard/Diaspora plan or an active Campus Pro/Enterprise school workspace. Resource completion tracking contributes to the verified educator ledger; configure the optional royalty rates in the environment. Verified tutors publish sanitized notes, validated YouTube/Vimeo/MP4 links, multiple-choice topical tests, PDF notes and past papers from `/tutor/studio`. PDF, DOC and DOCX uploads are limited to 8 MB and use generated safe filenames. When the four `R2_*` variables are configured, files are uploaded to the R2 bucket; otherwise they are stored under `static/uploads/materials/` for local development and tests. Downloads are served through an authenticated route rather than the public static-file handler. Tutors can edit or delete their own published materials from the studio.
 
 ### School workspaces
 

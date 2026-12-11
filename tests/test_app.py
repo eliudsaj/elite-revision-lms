@@ -2,8 +2,10 @@ from io import BytesIO
 import os
 
 import pytest
+import app as app_module
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from botocore.exceptions import ClientError
 
 from app import (
     AssignmentSubmission,
@@ -41,6 +43,10 @@ def client():
         "SECRET_KEY": "test-key",
         "SQLALCHEMY_DATABASE_URI": "sqlite://",
         "DEMO_MODE": False,
+        "R2_ACCOUNT_ID": "",
+        "R2_ACCESS_KEY_ID": "",
+        "R2_SECRET_ACCESS_KEY": "",
+        "R2_BUCKET_NAME": "",
     })
     with app.app_context():
         db.create_all()
@@ -1368,6 +1374,176 @@ def test_tutor_material_upload_edit_delete_and_authenticated_download(client):
     assert not os.path.exists(stored_file)
     with client.application.app_context():
         assert db.session.get(ResourceItem, material_id) is None
+
+
+def test_tutor_material_r2_upload_download_replace_and_delete(monkeypatch, tmp_path):
+    monkeypatch.setenv("R2_ACCOUNT_ID", "account-id")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "access-key")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "secret-key")
+    monkeypatch.setenv("R2_BUCKET_NAME", "materials-bucket")
+
+    factory_calls = []
+    put_calls = []
+    delete_calls = []
+    presign_calls = []
+
+    class FakeR2Client:
+        def put_object(self, **kwargs):
+            kwargs["Body"] = kwargs["Body"].read()
+            put_calls.append(kwargs)
+
+        def generate_presigned_url(self, operation, Params, ExpiresIn):
+            presign_calls.append((operation, Params, ExpiresIn))
+            return "https://r2.example.test/presigned"
+
+        def delete_object(self, **kwargs):
+            delete_calls.append(kwargs)
+            if kwargs["Key"] == old_key:
+                raise ClientError(
+                    {"Error": {"Code": "NoSuchKey"}},
+                    "DeleteObject",
+                )
+
+    def fake_boto3_client(service_name, **kwargs):
+        factory_calls.append((service_name, kwargs))
+        return FakeR2Client()
+
+    monkeypatch.setattr(app_module.boto3, "client", fake_boto3_client)
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        "DEMO_MODE": False,
+        "MATERIAL_UPLOAD_FOLDER": str(tmp_path / "materials"),
+    })
+    assert factory_calls == [
+        (
+            "s3",
+            {
+                "endpoint_url": (
+                    "https://account-id.r2.cloudflarestorage.com"
+                ),
+                "aws_access_key_id": "access-key",
+                "aws_secret_access_key": "secret-key",
+                "region_name": "auto",
+            },
+        )
+    ]
+
+    with app.app_context():
+        db.create_all()
+        seed_demo_data()
+    try:
+        client = app.test_client()
+        login(client, "tutor@eliterevision.test")
+        response = client.post(
+            "/tutor/studio",
+            data={
+                "title": "R2 revision document",
+                "resource_type": "pdf_notes",
+                "curriculum": "Kenya CBC",
+                "level": "Grade 8",
+                "subject": "Mathematics",
+                "description": "Stored in R2.",
+                "content_html": "Review algebraic expressions.",
+                "material_file": (
+                    BytesIO(b"PK\x03\x04r2 document contents"),
+                    "../../r2-notes.docx",
+                ),
+                "is_free": "on",
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert len(put_calls) == 1
+        assert put_calls[0]["Bucket"] == "materials-bucket"
+        assert put_calls[0]["Key"].startswith("materials/")
+        assert put_calls[0]["Body"] == b"PK\x03\x04r2 document contents"
+        assert put_calls[0]["ContentType"] == (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        assert put_calls[0]["ContentDisposition"] == (
+            'attachment; filename="r2-notes.docx"'
+        )
+        assert not (tmp_path / "materials").exists()
+
+        with app.app_context():
+            material = ResourceItem.query.filter_by(
+                title="R2 revision document"
+            ).one()
+            material_id = material.id
+            old_key = material.file_path
+            assert old_key == put_calls[0]["Key"]
+            assert material.pdf_filename == "r2-notes.docx"
+
+        client.post("/logout")
+        login(client)
+        download = client.get(f"/materials/{material_id}/download")
+        assert download.status_code == 302
+        assert download.location == "https://r2.example.test/presigned"
+        assert presign_calls == [
+            (
+                "get_object",
+                {
+                    "Bucket": "materials-bucket",
+                    "Key": old_key,
+                    "ResponseContentDisposition": (
+                        'attachment; filename="r2-notes.docx"'
+                    ),
+                },
+                300,
+            )
+        ]
+
+        client.post("/logout")
+        login(client, "tutor@eliterevision.test")
+        edited = client.post(
+            f"/tutor/studio/materials/{material_id}/edit",
+            data={
+                "title": "Updated R2 revision document",
+                "resource_type": "pdf_notes",
+                "curriculum": "Kenya CBC",
+                "level": "Grade 8",
+                "subject": "Mathematics",
+                "description": "Replacement stored in R2.",
+                "content_html": "Updated learning summary.",
+                "material_file": (
+                    BytesIO(b"%PDF-replacement contents"),
+                    "replacement.pdf",
+                ),
+                "is_free": "on",
+            },
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        assert edited.status_code == 200
+        assert len(put_calls) == 2
+        assert put_calls[1]["ContentType"] == "application/pdf"
+        with app.app_context():
+            material = db.session.get(ResourceItem, material_id)
+            new_key = material.file_path
+            assert new_key != old_key
+            assert new_key == put_calls[1]["Key"]
+        assert delete_calls == [
+            {"Bucket": "materials-bucket", "Key": old_key}
+        ]
+
+        deleted = client.post(
+            f"/tutor/studio/materials/{material_id}/delete",
+            follow_redirects=True,
+        )
+        assert deleted.status_code == 200
+        assert delete_calls[-1] == {
+            "Bucket": "materials-bucket",
+            "Key": new_key,
+        }
+        with app.app_context():
+            assert db.session.get(ResourceItem, material_id) is None
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.drop_all()
 
 
 def test_tutor_can_schedule_and_complete_group_tuition(client):

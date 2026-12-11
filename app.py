@@ -3,6 +3,7 @@ import re
 import secrets
 import mimetypes
 import click
+import boto3
 from threading import Lock
 from functools import wraps
 from datetime import datetime, timedelta, timezone
@@ -32,6 +33,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
+from botocore.exceptions import ClientError
 
 db = SQLAlchemy()
 login_manager = LoginManager()
@@ -862,6 +864,96 @@ def load_user(user_id):
     return db.session.get(User, int(user_id))
 
 
+def save_material_file(uploaded):
+    original_name = secure_filename(uploaded.filename or "")
+    extension = os.path.splitext(original_name)[1].lower()
+    allowed_signatures = {
+        ".pdf": lambda data: data.startswith(b"%PDF-"),
+        ".doc": lambda data: data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+        ".docx": lambda data: data.startswith(b"PK\x03\x04"),
+    }
+    if not original_name or extension not in allowed_signatures:
+        raise ValueError("Choose a PDF, DOC or DOCX file.")
+    data = uploaded.read(current_app.config["MATERIAL_UPLOAD_MAX_BYTES"] + 1)
+    if len(data) > current_app.config["MATERIAL_UPLOAD_MAX_BYTES"]:
+        raise ValueError("The uploaded file must be no larger than 8 MB.")
+    if not data or not allowed_signatures[extension](data):
+        raise ValueError("The uploaded file does not match its file type.")
+
+    stored_name = f"{secrets.token_hex(16)}_{original_name[:180]}"
+    mimetype = mimetypes.guess_type(original_name)[0] or "application/octet-stream"
+    content_disposition = f'attachment; filename="{original_name}"'
+    if current_app.config["R2_ENABLED"]:
+        object_key = f"materials/{stored_name}"
+        current_app.config["R2_CLIENT"].put_object(
+            Bucket=current_app.config["R2_BUCKET_NAME"],
+            Key=object_key,
+            Body=BytesIO(data),
+            ContentType=mimetype,
+            ContentDisposition=content_disposition,
+        )
+        return object_key, original_name[:255]
+
+    upload_folder = current_app.config["MATERIAL_UPLOAD_FOLDER"]
+    os.makedirs(upload_folder, exist_ok=True)
+    absolute_path = os.path.join(upload_folder, stored_name)
+    with open(absolute_path, "xb") as destination:
+        destination.write(data)
+    relative_path = os.path.relpath(
+        absolute_path, current_app.static_folder
+    ).replace(os.sep, "/")
+    return relative_path, original_name[:255]
+
+
+def delete_material_file(file_path):
+    if not file_path:
+        return
+    if current_app.config["R2_ENABLED"]:
+        try:
+            current_app.config["R2_CLIENT"].delete_object(
+                Bucket=current_app.config["R2_BUCKET_NAME"],
+                Key=file_path,
+            )
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code")
+            if error_code not in {"NoSuchKey", "NoSuchObject", "404", "NotFound"}:
+                raise
+        return
+
+    upload_root = os.path.realpath(current_app.config["MATERIAL_UPLOAD_FOLDER"])
+    absolute_path = os.path.realpath(
+        os.path.join(current_app.static_folder, file_path)
+    )
+    if os.path.commonpath((upload_root, absolute_path)) != upload_root:
+        raise ValueError("Refusing to remove a material file outside the upload directory.")
+    if os.path.isfile(absolute_path):
+        os.remove(absolute_path)
+
+
+def serve_material_file(file_path, filename, mimetype):
+    if current_app.config["R2_ENABLED"]:
+        safe_filename = secure_filename(filename) or "learning-material"
+        presigned_url = current_app.config["R2_CLIENT"].generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": current_app.config["R2_BUCKET_NAME"],
+                "Key": file_path,
+                "ResponseContentDisposition": (
+                    f'attachment; filename="{safe_filename}"'
+                ),
+            },
+            ExpiresIn=300,
+        )
+        return redirect(presigned_url)
+    return send_from_directory(
+        current_app.static_folder,
+        file_path,
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
 def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
     configured_database_url = os.environ.get("DATABASE_URL", "").strip()
@@ -885,6 +977,11 @@ def create_app(test_config=None):
         PAYPAL_ME_URL=os.environ.get("PAYPAL_ME_URL", ""),
         CONTENT_ROYALTY_USD=Decimal(os.environ.get("CONTENT_ROYALTY_USD", "0.05")),
         CONTENT_ROYALTY_KES=Decimal(os.environ.get("CONTENT_ROYALTY_KES", "6")),
+        R2_ACCOUNT_ID=os.environ.get("R2_ACCOUNT_ID", "").strip(),
+        R2_ACCESS_KEY_ID=os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
+        R2_SECRET_ACCESS_KEY=os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
+        R2_BUCKET_NAME=os.environ.get("R2_BUCKET_NAME", "").strip(),
+        R2_CLIENT=None,
         MAX_CONTENT_LENGTH=10 * 1024 * 1024,
         MATERIAL_UPLOAD_MAX_BYTES=8 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
@@ -893,6 +990,25 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
+    app.config["R2_ENABLED"] = all(
+        app.config.get(key)
+        for key in (
+            "R2_ACCOUNT_ID",
+            "R2_ACCESS_KEY_ID",
+            "R2_SECRET_ACCESS_KEY",
+            "R2_BUCKET_NAME",
+        )
+    )
+    if app.config["R2_ENABLED"] and app.config["R2_CLIENT"] is None:
+        app.config["R2_CLIENT"] = boto3.client(
+            "s3",
+            endpoint_url=(
+                f"https://{app.config['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com"
+            ),
+            aws_access_key_id=app.config["R2_ACCESS_KEY_ID"],
+            aws_secret_access_key=app.config["R2_SECRET_ACCESS_KEY"],
+            region_name="auto",
+        )
     app.config.setdefault(
         "MATERIAL_UPLOAD_FOLDER",
         os.path.join(app.static_folder, "uploads", "materials"),
@@ -1077,45 +1193,6 @@ def create_app(test_config=None):
             or has_full_library_access(current_user)
         )
 
-    def store_material_upload(uploaded):
-        original_name = secure_filename(uploaded.filename or "")
-        extension = os.path.splitext(original_name)[1].lower()
-        allowed_signatures = {
-            ".pdf": lambda data: data.startswith(b"%PDF-"),
-            ".doc": lambda data: data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
-            ".docx": lambda data: data.startswith(b"PK\x03\x04"),
-        }
-        if not original_name or extension not in allowed_signatures:
-            raise ValueError("Choose a PDF, DOC or DOCX file.")
-        data = uploaded.read(current_app.config["MATERIAL_UPLOAD_MAX_BYTES"] + 1)
-        if len(data) > current_app.config["MATERIAL_UPLOAD_MAX_BYTES"]:
-            raise ValueError("The uploaded file must be no larger than 8 MB.")
-        if not data or not allowed_signatures[extension](data):
-            raise ValueError("The uploaded file does not match its file type.")
-
-        upload_folder = current_app.config["MATERIAL_UPLOAD_FOLDER"]
-        os.makedirs(upload_folder, exist_ok=True)
-        stored_name = f"{secrets.token_hex(16)}_{original_name[:180]}"
-        absolute_path = os.path.join(upload_folder, stored_name)
-        with open(absolute_path, "xb") as destination:
-            destination.write(data)
-        relative_path = os.path.relpath(
-            absolute_path, current_app.static_folder
-        ).replace(os.sep, "/")
-        return relative_path, original_name[:255]
-
-    def remove_material_upload(relative_path):
-        if not relative_path:
-            return
-        upload_root = os.path.realpath(current_app.config["MATERIAL_UPLOAD_FOLDER"])
-        absolute_path = os.path.realpath(
-            os.path.join(current_app.static_folder, relative_path)
-        )
-        if os.path.commonpath((upload_root, absolute_path)) != upload_root:
-            raise ValueError("Refusing to remove a material file outside the upload directory.")
-        if os.path.isfile(absolute_path):
-            os.remove(absolute_path)
-
     @app.get("/resources")
     def resource_library():
         curriculum = request.args.get("curriculum", "")
@@ -1289,13 +1366,7 @@ def create_app(test_config=None):
             abort(404)
         filename = resource.pdf_filename or "learning-material"
         mimetype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        return send_from_directory(
-            current_app.static_folder,
-            resource.file_path,
-            mimetype=mimetype,
-            as_attachment=True,
-            download_name=filename,
-        )
+        return serve_material_file(resource.file_path, filename, mimetype)
 
     def visible_tutor_lessons():
         course_scope = Course.school_id.is_(None)
@@ -1528,7 +1599,7 @@ def create_app(test_config=None):
 
             if uploaded and uploaded.filename:
                 try:
-                    file_path, pdf_filename = store_material_upload(uploaded)
+                    file_path, pdf_filename = save_material_file(uploaded)
                 except ValueError as exc:
                     flash(str(exc), "error")
                     return redirect(url_for("tutor_studio"))
@@ -1556,7 +1627,7 @@ def create_app(test_config=None):
                 db.session.commit()
             except SQLAlchemyError:
                 db.session.rollback()
-                remove_material_upload(file_path)
+                delete_material_file(file_path)
                 raise
             flash("Your learning material is now published in the free resource library.", "success")
             return redirect(url_for("tutor_studio"))
@@ -1670,7 +1741,7 @@ def create_app(test_config=None):
             new_file_path = None
             if has_upload:
                 try:
-                    new_file_path, new_filename = store_material_upload(uploaded)
+                    new_file_path, new_filename = save_material_file(uploaded)
                 except ValueError as exc:
                     flash(str(exc), "error")
                     return redirect(url_for("edit_tutor_material", resource_id=resource.id))
@@ -1702,10 +1773,10 @@ def create_app(test_config=None):
                 db.session.commit()
             except SQLAlchemyError:
                 db.session.rollback()
-                remove_material_upload(new_file_path)
+                delete_material_file(new_file_path)
                 raise
             if has_upload and old_file_path:
-                remove_material_upload(old_file_path)
+                delete_material_file(old_file_path)
             flash("Your learning material was updated.", "success")
             return redirect(url_for("tutor_studio"))
 
@@ -1730,7 +1801,7 @@ def create_app(test_config=None):
         )
         db.session.delete(resource)
         db.session.commit()
-        remove_material_upload(stored_path)
+        delete_material_file(stored_path)
         flash("Your material was deleted.", "success")
         return redirect(url_for("tutor_studio"))
 
