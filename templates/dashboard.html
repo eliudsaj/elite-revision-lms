@@ -33,13 +33,13 @@
       <div class="greeting-decoration" aria-hidden="true"><span>✦</span><span>✧</span><span>✦</span></div>
     </section>
 
-    <section class="panel resource-storefront-banner">
+    <section class="panel card resource-storefront-banner">
       <div>
         <span class="portal-eyebrow">RESOURCE STORE &amp; REVISION PACKS</span>
         <h2>Browse free previews and paid Cambridge/CBC packs</h2>
         <p>Find study notes, mock papers, schemes of work and watermarked revision packs, then unlock them instantly.</p>
       </div>
-      <a class="portal-button portal-button-primary" href="{{ url_for('resource_library') }}">Browse Resource Library →</a>
+      <a class="portal-button portal-button-primary btn" href="{{ url_for('resource_library') }}">Browse Resource Library →</a>
     </section>
 
     {% set score_stats = namespace(total=0, count=0) %}

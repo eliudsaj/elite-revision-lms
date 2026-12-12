@@ -21,6 +21,10 @@
     <header class="dashboard-topbar"><div class="dashboard-breadcrumb">School Workspace <span>/</span> {{ school.name }}</div><div class="dashboard-user-chip"><span class="user-avatar">{{ current_user.first_name[:1]|upper }}</span><span>{{ current_user.full_name }}</span></div></header>
     <section class="school-admin-page">
       <header class="dashboard-welcome school-welcome"><div><span class="eyebrow dark-eyebrow">SCHOOL ACADEMIC WORKSPACE</span><h1>{{ school.name }}</h1><p>{{ school.curriculum_focus }} · {{ school.subscription_tier }} · Join code <code>{{ school.code }}</code></p></div>{% if is_principal %}<a class="button button-outline" href="{{ url_for('schools') }}">Billing &amp; settings</a>{% endif %}</header>
+      <section class="resource-storefront-banner card">
+        <div><span class="portal-eyebrow">RESOURCE STORE &amp; REVISION PACKS</span><h2>Browse Cambridge/CBC resources for your classes</h2><p>Find free previews, paid mock papers and curriculum-aligned revision packs.</p></div>
+        <a class="portal-button portal-button-primary btn" href="{{ url_for('resource_library') }}">Open Resource Library →</a>
+      </section>
       {% if not school.is_active %}<div class="school-inactive-banner"><strong>Workspace awaiting subscription approval.</strong></div>{% endif %}
       <section id="overview">
         <div class="school-admin-kpis"><article class="panel"><span>Classes</span><strong>{{ classes|length }}</strong></article><article class="panel"><span>Active learner seats</span><strong>{{ learners|selectattr('is_active')|list|length }} / {{ school.student_limit }}</strong></article><article class="panel"><span>Assignments</span><strong>{{ assignments|length }}</strong></article><article class="panel"><span>Plan</span><strong>{{ school.subscription_tier }}</strong></article></div>

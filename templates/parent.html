@@ -20,9 +20,16 @@
   <div class="parent-main">
     <header class="parent-page-heading">
       <div><span class="portal-eyebrow">A LITTLE PROGRESS GOES A LONG WAY</span><h1>Learning progress</h1><p>A clear picture of your child’s learning journey.</p></div>
-      {% if current_user.role == 'parent' %}<a class="portal-button portal-button-primary" href="{{ url_for('subscribe') }}">Manage subscription</a>{% endif %}
-      {% if current_user.role == 'parent' %}<a class="portal-button portal-button-secondary" href="{{ url_for('resource_library') }}">Browse Revision Packs</a>{% endif %}
+      {% if current_user.role == 'parent' %}<a class="portal-button portal-button-primary btn" href="{{ url_for('subscribe') }}">Manage subscription</a>{% endif %}
+      {% if current_user.role == 'parent' %}<a class="portal-button portal-button-secondary btn" href="{{ url_for('resource_library') }}">Browse Revision Packs</a>{% endif %}
     </header>
+
+    {% if current_user.role == 'parent' %}
+    <section class="resource-storefront-banner card">
+      <div><span class="portal-eyebrow">REVISION PACKS &amp; RESOURCES</span><h2>Buy one-time Cambridge/CBC packs for your learner</h2><p>Browse free previews, mock papers and watermarked revision packs, then unlock them instantly.</p></div>
+      <a class="portal-button portal-button-primary btn" href="{{ url_for('resource_library') }}">Browse Resources →</a>
+    </section>
+    {% endif %}
 
     {% if child_reports %}
       <div class="parent-report-toolbar" id="children">
