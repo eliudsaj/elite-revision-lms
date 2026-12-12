@@ -4866,9 +4866,13 @@ def create_app(test_config=None):
             type_filter=type_filter,
             status_filter=status_filter,
             levels=sorted(
-                {item.level for item in ResourceItem.query.with_entities(
-                    ResourceItem.level
-                ).distinct().all()}
+                {
+                    item[0]
+                    for item in ResourceItem.query.with_entities(
+                        ResourceItem.level
+                    ).distinct().all()
+                    if item[0]
+                }
             ),
         )
 

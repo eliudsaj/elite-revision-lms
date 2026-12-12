@@ -174,6 +174,48 @@ def test_resources_navigation_entry_points_and_admin_badge(client):
     assert b"Resources<span>1</span>" in admin_resources.data
 
 
+def test_admin_resources_get_handles_seeded_and_tutor_owned_resources(client):
+    login(client, "admin@eliterevision.test")
+    with client.application.app_context():
+        tutor_user = User.query.filter_by(email="tutor@eliterevision.test").one()
+        admin_resource = ResourceItem(
+            author_id=None,
+            curriculum="Kenya CBC",
+            level="Grade 8",
+            grade_level="Grade 8",
+            subject="Mathematics",
+            title="Admin-authored resource",
+            resource_type="study_notes",
+            description="Platform-authored resource.",
+            content_html="<p>Admin notes.</p>",
+            access_mode="free",
+            is_free=True,
+            is_published=True,
+        )
+        tutor_resource = ResourceItem(
+            author_id=tutor_user.id,
+            curriculum="Cambridge International",
+            level="IGCSE (Grades 10–11)",
+            grade_level="IGCSE (Grades 10–11)",
+            subject="Mathematics",
+            title="Tutor-owned resource",
+            resource_type="pdf_notes",
+            description="Tutor-authored resource.",
+            content_html="<p>Tutor notes.</p>",
+            access_mode="subscription",
+            is_free=False,
+            is_published=True,
+        )
+        db.session.add_all([admin_resource, tutor_resource])
+        db.session.commit()
+
+    response = client.get("/admin/resources")
+    assert response.status_code == 200
+    assert b"Admin-authored resource" in response.data
+    assert b"Tutor-owned resource" in response.data
+    assert b"View live resource" in response.data
+
+
 def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
     app = create_app({
         "TESTING": True,
