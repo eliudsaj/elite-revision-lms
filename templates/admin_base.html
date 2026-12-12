@@ -2,6 +2,7 @@
 {% block content %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='design-system.css') }}">
 <section class="admin-shell">
   {% include "admin_nav.html" %}
   <div class="admin-content">{% block admin_content %}{% endblock %}</div>

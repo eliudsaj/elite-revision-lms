@@ -1,0 +1,583 @@
+:root {
+  --bg-cream: #FAF7F2;
+  --bg-surface: #FFFFFF;
+  --bg-cream-alt: #F2ECE1;
+  --emerald-900: #063B2C;
+  --emerald-700: #0B5D46;
+  --emerald-600: #0F7659;
+  --emerald-100: #E3F4EE;
+  --gold-500: #C88A1E;
+  --gold-100: #FDF3E1;
+  --text-primary: #142620;
+  --text-secondary: #4A5D56;
+  --border-subtle: #E4DDD0;
+  --danger: #A33A32;
+  --danger-soft: #FCE9E6;
+  --warning: #8A5B10;
+  --warning-soft: #FFF4DB;
+  --info: #2F6688;
+  --info-soft: #E7F3FA;
+  --navy: var(--emerald-900);
+  --navy-2: var(--emerald-700);
+  --gold: var(--gold-500);
+  --gold-dark: #A66C12;
+  --ink: var(--text-primary);
+  --muted: var(--text-secondary);
+  --line: var(--border-subtle);
+  --paper: var(--bg-cream);
+  --white: var(--bg-surface);
+  --green: var(--emerald-700);
+  --shadow: 0 4px 14px rgba(6, 59, 44, .05);
+  --font-heading: "Plus Jakarta Sans", "Segoe UI", sans-serif;
+  --font-body: "Inter", "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --focus-ring: 0 0 0 3px rgba(11, 93, 70, .16);
+}
+
+html {
+  background: var(--bg-cream);
+  color-scheme: light;
+}
+
+body {
+  background: var(--bg-cream);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+.brand-title,
+.brand,
+.stat-card > strong,
+.kpi-number,
+.dashboard-kpi strong {
+  font-family: var(--font-heading);
+  letter-spacing: -.02em;
+}
+
+h1 {
+  font-size: clamp(1.85rem, 3.5vw, 2.75rem);
+  line-height: 1.12;
+}
+
+.welcome-copy h1,
+.directory-hero h1,
+.hero h1,
+.dashboard-welcome h1,
+.builder-heading h1,
+.parent-page-heading h1,
+.school-welcome h1,
+.pricing-page h1,
+.subscribe-page h1 {
+  font-size: clamp(1.85rem, 3.5vw, 2.75rem);
+  line-height: 1.12;
+}
+
+h2 {
+  font-size: clamp(1.35rem, 2.2vw, 1.85rem);
+  line-height: 1.24;
+}
+
+.section-heading h2,
+.course-heading h2,
+.panel-heading h2,
+.directory-meta h2,
+.materials-heading h2,
+.builder-page h2,
+.resource-library-heading h2,
+.admin-page h2,
+.school-admin-page h2 {
+  font-size: clamp(1.35rem, 2.2vw, 1.85rem);
+  line-height: 1.24;
+}
+
+h3,
+h4 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.resource-card h3,
+.course-card h3,
+.tutor-card h3,
+.pricing-card h3,
+.material-card h3,
+.builder-course h2,
+.admin-tutor-card h2,
+.payment-review-card h2 {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+p,
+.resource-detail-description,
+.tutor-bio,
+.dashboard-sample-intro,
+.portal-empty-copy {
+  line-height: 1.6;
+}
+
+.eyebrow,
+.dark-eyebrow,
+.portal-eyebrow,
+.course-level,
+.resource-type-pill,
+.curriculum-pill,
+.verified-pill,
+.tutor-curriculum,
+.resource-access,
+.material-type,
+.publish-state {
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+code,
+kbd,
+.learner-link-card code,
+.linked-code-note code,
+.api-ref,
+.mpesa-receipt,
+.transaction-code,
+.price,
+.score,
+.stat-card > strong,
+.dashboard-kpi strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(250, 247, 242, .94);
+  border-bottom-color: var(--border-subtle);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.main-nav > a {
+  position: relative;
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+}
+
+.main-nav > a.active::after {
+  position: absolute;
+  right: 8px;
+  bottom: 1px;
+  left: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--emerald-700);
+  content: "";
+}
+
+.panel,
+.course-card,
+.course-card-featured,
+.tutor-card,
+.resource-card,
+.pricing-card,
+.builder-course,
+.payment-review-card,
+.admin-tutor-card,
+.school-class-list article,
+.school-assignment-list article,
+.school-member-list article,
+.material-card,
+.studio-material-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: 0 4px 14px rgba(6, 59, 44, .05);
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+
+.course-card:hover,
+.tutor-card:hover,
+.resource-card:hover,
+.pricing-card:hover,
+.material-card:hover {
+  border-color: rgba(11, 93, 70, .28);
+  box-shadow: 0 10px 26px rgba(6, 59, 44, .09);
+  transform: translateY(-2px);
+}
+
+.resource-access.is-free,
+.curriculum-pill.cbc,
+.cbc-pill {
+  background: var(--emerald-100);
+  color: var(--emerald-900);
+}
+
+.curriculum-pill.cambridge,
+.cambridge-pill,
+.tutor-curriculum {
+  background: #E7F1F3;
+  color: #164E5A;
+}
+
+.resource-access.is-locked,
+.verified-pill,
+.verified-label,
+.gold-badge,
+.paid-pack {
+  background: var(--gold-100);
+  color: #76510B;
+}
+
+.button,
+.portal-button,
+.header-pill,
+.nav-subscribe,
+.revise-button {
+  min-height: 44px;
+  border-radius: var(--radius-control);
+  font-family: var(--font-body);
+  font-weight: 700;
+}
+
+.button-green,
+.button-navy,
+.button-gold,
+.portal-button-primary,
+.nav-subscribe,
+.revise-button {
+  border-color: var(--emerald-700);
+  background: var(--emerald-700);
+  color: #fff;
+}
+
+.button-green:hover,
+.button-navy:hover,
+.portal-button-primary:hover,
+.nav-subscribe:hover,
+.revise-button:hover {
+  border-color: var(--emerald-600);
+  background: var(--emerald-600);
+}
+
+.button-outline,
+.portal-button-secondary {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--emerald-700);
+}
+
+input,
+select,
+textarea,
+.builder-fields input,
+.builder-fields select,
+.builder-fields textarea,
+.booking-form input,
+.booking-form select,
+.school-dialog input,
+.school-dialog select,
+.school-dialog textarea,
+.admin-user-form input,
+.admin-user-form select,
+.admin-user-form textarea {
+  min-height: 44px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 16px;
+}
+
+textarea {
+  min-height: 96px;
+}
+
+input:focus,
+select:focus,
+textarea:focus,
+button:focus-visible,
+a:focus-visible {
+  outline: none;
+  border-color: var(--emerald-700);
+  box-shadow: var(--focus-ring);
+}
+
+.admin-user-dialog,
+.admin-confirm-dialog,
+.school-dialog,
+.booking-dialog,
+dialog {
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 24px;
+  background: var(--bg-surface);
+  box-shadow: 0 24px 70px rgba(6, 59, 44, .22);
+}
+
+.admin-user-dialog::backdrop,
+.admin-confirm-dialog::backdrop,
+.school-dialog::backdrop,
+.booking-dialog::backdrop,
+dialog::backdrop {
+  background: rgba(6, 59, 44, .55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.dialog-close,
+.flash-close {
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--emerald-100);
+  color: var(--emerald-900);
+  cursor: pointer;
+}
+
+.dashboard-kpis,
+.school-admin-kpis,
+.studio-metrics,
+.admin-kpis {
+  display: grid;
+  gap: 14px;
+}
+
+.dashboard-kpis .panel,
+.school-admin-kpis article,
+.studio-metrics article,
+.admin-kpis article {
+  border-left: 4px solid var(--emerald-700);
+}
+
+.dashboard-kpis .panel:nth-child(even),
+.school-admin-kpis article:nth-child(even),
+.studio-metrics article:nth-child(even),
+.admin-kpis article:nth-child(even) {
+  border-left-color: var(--gold-500);
+}
+
+.dashboard-kpis strong,
+.school-admin-kpis strong,
+.studio-metrics strong,
+.admin-kpis strong {
+  font-family: var(--font-mono);
+  font-size: clamp(1.45rem, 3vw, 2rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.table-responsive,
+.table-scroll,
+.admin-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.admin-table,
+.school-table,
+table {
+  border-collapse: collapse;
+}
+
+.admin-table th,
+.school-table th,
+table th {
+  padding: 14px 16px;
+  background: var(--bg-cream-alt);
+  color: var(--text-primary);
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.admin-table td,
+.school-table td,
+table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.admin-table tbody tr:hover,
+.school-table tbody tr:hover,
+table tbody tr:hover {
+  background: rgba(227, 244, 238, .45);
+}
+
+.publish-state,
+.profile-verification,
+.subscription-status,
+.resource-access,
+.verified-pill,
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 6px 10px;
+  line-height: 1;
+}
+
+.publish-state.is-published,
+.profile-verification.is-published,
+.subscription-status,
+.status-approved,
+.status-active {
+  background: var(--emerald-100);
+  color: var(--emerald-900);
+}
+
+.status-pending,
+.status-awaiting_checkout {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.status-failed,
+.status-rejected,
+.status-refunded {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.flash-wrap {
+  position: fixed;
+  top: 92px;
+  right: clamp(16px, 3vw, 32px);
+  z-index: 100;
+  display: grid;
+  width: min(420px, calc(100% - 32px));
+  gap: 10px;
+  margin: 0;
+}
+
+.flash {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow: 0 12px 36px rgba(6, 59, 44, .14);
+  color: var(--text-primary);
+}
+
+.flash-success {
+  border-left-color: var(--emerald-700);
+}
+
+.flash-error,
+.flash-danger {
+  border-left-color: var(--danger);
+}
+
+.flash-warning {
+  border-left-color: var(--gold-500);
+}
+
+.flash-info {
+  border-left-color: var(--info);
+}
+
+.flash-icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--emerald-100);
+  color: var(--emerald-900);
+  font-weight: 800;
+}
+
+.flash-close {
+  width: 32px;
+  height: 32px;
+  font-size: 20px;
+}
+
+@media (max-width: 767px) {
+  body {
+    font-size: 16px;
+  }
+
+  .site-header {
+    height: 68px;
+    padding-inline: 16px;
+  }
+
+  .main-nav {
+    top: 68px;
+    max-height: calc(100vh - 68px);
+    overflow-y: auto;
+  }
+
+  .main-nav.open {
+    background: rgba(250, 247, 242, .98);
+  }
+
+  .admin-user-dialog,
+  .admin-confirm-dialog,
+  .school-dialog,
+  .booking-dialog,
+  dialog {
+    width: calc(100% - 24px);
+    max-height: calc(100vh - 24px);
+    padding: 18px;
+  }
+
+  .dialog-close-form {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .admin-modal-actions,
+  .school-dialog form:not(.dialog-close-form),
+  .admin-user-form {
+    position: sticky;
+    bottom: 0;
+    padding-top: 12px;
+    background: var(--bg-surface);
+  }
+
+  .flash-wrap {
+    top: 78px;
+    right: 16px;
+    left: 16px;
+    width: auto;
+  }
+
+  .table-responsive,
+  .table-scroll,
+  .admin-table-wrap {
+    border-radius: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+  }
+}

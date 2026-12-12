@@ -3,16 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0D244B">
+  <meta name="theme-color" content="#063B2C">
   <title>{% block title %}Elite Revision{% endblock %} | Learn. Practise. Prepare. Succeed.</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='dashboard-skin.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='portal.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='learning-ui.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='design-system.css') }}">
 </head>
 <body>
   <header class="site-header">
@@ -44,7 +45,7 @@
     </div>
   </header>
   {% with messages = get_flashed_messages(with_categories=true) %}
-    {% if messages %}<div class="flash-wrap">{% for category, message in messages %}<div class="flash flash-{{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}
+    {% if messages %}<div class="flash-wrap" aria-live="polite">{% for category, message in messages %}<div class="flash flash-{{ category }}" role="alert"><span class="flash-icon" aria-hidden="true">{{ '✓' if category == 'success' else '!' }}</span><span>{{ message }}</span><button type="button" class="flash-close" aria-label="Dismiss notification">×</button></div>{% endfor %}</div>{% endif %}
   {% endwith %}
   <main>{% block content %}{% endblock %}</main>
   <footer class="footer">

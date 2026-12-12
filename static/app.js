@@ -1,4 +1,10 @@
 document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".flash-close").forEach((button) => {
+    button.addEventListener("click", () => {
+      button.closest(".flash")?.remove();
+    });
+  });
+
   document.querySelectorAll("[data-payment-status-form]").forEach((form) => {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
