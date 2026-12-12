@@ -9,6 +9,7 @@
       <a class="is-active" href="{{ url_for('dashboard') }}"><span class="nav-icon">⌂</span>Dashboard</a>
       <a href="#your-courses"><span class="nav-icon">▤</span>My Courses</a>
       <a href="{{ url_for('examinations') }}"><span class="nav-icon">✓</span>Assessments</a>
+      <a href="{{ url_for('resource_library') }}"><span class="nav-icon">▤</span>Resources &amp; Revision Packs</a>
       <a href="#recent-results"><span class="nav-icon">◷</span>Results</a>
       <a href="#profile-card"><span class="nav-icon">◉</span>My Profile</a>
       <a href="#profile-card"><span class="nav-icon">⚙</span>Settings</a>
@@ -30,6 +31,15 @@
         <p>Keep learning at your own pace. Your next step is ready.</p>
       </div>
       <div class="greeting-decoration" aria-hidden="true"><span>✦</span><span>✧</span><span>✦</span></div>
+    </section>
+
+    <section class="panel resource-storefront-banner">
+      <div>
+        <span class="portal-eyebrow">RESOURCE STORE &amp; REVISION PACKS</span>
+        <h2>Browse free previews and paid Cambridge/CBC packs</h2>
+        <p>Find study notes, mock papers, schemes of work and watermarked revision packs, then unlock them instantly.</p>
+      </div>
+      <a class="portal-button portal-button-primary" href="{{ url_for('resource_library') }}">Browse Resource Library →</a>
     </section>
 
     {% set score_stats = namespace(total=0, count=0) %}

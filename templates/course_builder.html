@@ -3,7 +3,7 @@
 {% block content %}
 <section class="builder-page">
   <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">{{ 'ADMINISTRATION' if builder_role == 'admin' else 'TUTOR WORKSPACE' }}</span><h1>{{ 'Courses & learning content' if builder_role == 'admin' else 'My teaching materials' }}</h1><p>Create curriculum-aligned learning content, practice quizzes and revision packs.</p></div>
-  {% if builder_role == 'admin' %}<div class="admin-shortcuts"><a class="button button-outline button-small" href="{{ url_for('admin_tutors') }}">Verify tutors</a><a class="button button-outline button-small" href="{{ url_for('admin_payments') }}">Review payments</a></div>{% endif %}</div>
+  {% if builder_role == 'admin' %}<div class="admin-shortcuts"><a class="button button-outline button-small" href="{{ url_for('admin_tutors') }}">Verify tutors</a><a class="button button-outline button-small" href="{{ url_for('admin_payments') }}">Review payments</a><a class="button button-outline button-small" href="{{ url_for('admin_resources') }}">Manage resources</a></div>{% else %}<div class="admin-shortcuts"><a class="button button-outline button-small" href="{{ url_for('resource_library') }}">View public storefront</a></div>{% endif %}</div>
   <section class="panel course-create-panel"><div class="panel-heading"><div><h2>Create a course</h2><p>{{ 'New courses are private until you publish them.' if builder_role == 'tutor' else 'Add a new course to the curriculum catalogue.' }}</p></div></div>
     <form method="post" class="builder-course-form"><div class="builder-fields">
       <label>Course title<input name="title" maxlength="160" required></label>

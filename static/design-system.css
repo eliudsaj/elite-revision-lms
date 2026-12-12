@@ -278,6 +278,42 @@ kbd,
   color: var(--emerald-700);
 }
 
+.resource-storefront-banner,
+.resource-home-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px;
+  border: 1px solid rgba(11, 93, 70, .22);
+  border-radius: var(--radius-card);
+  background:
+    linear-gradient(135deg, var(--emerald-100), var(--bg-surface));
+}
+
+.resource-storefront-banner > div,
+.resource-home-callout > div {
+  max-width: 760px;
+}
+
+.resource-storefront-banner h2,
+.resource-home-callout h2 {
+  margin: 4px 0 8px;
+}
+
+.resource-storefront-banner p,
+.resource-home-callout p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.studio-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
 input,
 select,
 textarea,
@@ -464,6 +500,20 @@ table tbody tr:hover {
   width: min(420px, calc(100% - 32px));
   gap: 10px;
   margin: 0;
+}
+
+.resource-storefront-banner,
+.resource-home-callout {
+  align-items: flex-start;
+  flex-direction: column;
+  padding: 20px;
+}
+
+.resource-storefront-banner .button,
+.resource-home-callout .button,
+.studio-welcome-actions,
+.studio-welcome-actions .button {
+  width: 100%;
 }
 
 .flash {

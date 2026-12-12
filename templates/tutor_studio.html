@@ -10,6 +10,7 @@
       <a href="#earnings-ledger"><span class="nav-icon">¤</span>Earnings Ledger</a>
       <a href="#tutor-sessions"><span class="nav-icon">◷</span>Tuition Sessions</a>
       <a href="{{ url_for('tutor_profile') }}"><span class="nav-icon">◉</span>Tutor Profile</a>
+      <a href="{{ url_for('resource_library') }}"><span class="nav-icon">▤</span>Public Resource Storefront</a>
       {% if current_user.school_id %}<a href="{{ url_for('school_admin') }}"><span class="nav-icon">▤</span>School Workspace</a>{% endif %}
     </nav>
     <a class="sidebar-logout" href="{{ url_for('logout') }}"><span class="nav-icon">↪</span>Logout</a>
@@ -19,7 +20,7 @@
 <section class="tutor-material-studio">
   <header class="studio-welcome">
     <div><span class="portal-eyebrow">VERIFIED EDUCATOR WORKSPACE</span><h1>Tutor Material Studio</h1><p>Publish helpful, curriculum-aligned learning materials for students.</p></div>
-    <a class="portal-button portal-button-secondary" href="{{ url_for('tutor_profile') }}">Manage tutor profile</a>
+    <div class="studio-welcome-actions"><a class="portal-button portal-button-secondary" href="{{ url_for('tutor_profile') }}">Manage tutor profile</a><a class="portal-button portal-button-primary" href="{{ url_for('resource_library') }}">View Public Resource Storefront</a></div>
   </header>
 
   <section class="studio-profile-note">

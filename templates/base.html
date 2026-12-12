@@ -23,6 +23,7 @@
       <a class="{{ 'active' if request.endpoint == 'index' else '' }}" href="{{ url_for('index') }}">Home</a>
       <a class="{{ 'active' if request.endpoint == 'cambridge_catalog' else '' }}" href="{{ url_for('cambridge_catalog') }}">Cambridge</a>
       <a class="{{ 'active' if request.endpoint == 'cbc_catalog' else '' }}" href="{{ url_for('cbc_catalog') }}">CBC</a>
+      <a class="{{ 'active' if request.endpoint in ['resource_library', 'resource_detail', 'resource_preview', 'download_resource'] else '' }}" href="{{ url_for('resource_library') }}">Resources</a>
       <a class="{{ 'active' if request.endpoint == 'tutors' else '' }}" href="{{ url_for('tutors') }}">Live Tutors</a>
       <a class="{{ 'active' if request.endpoint == 'schools' else '' }}" href="{{ url_for('schools') }}">For Schools</a>
       <a class="{{ 'active' if request.endpoint == 'pricing' or request.endpoint == 'subscribe' else '' }}" href="{{ url_for('pricing') }}">Pricing &amp; Payments</a>

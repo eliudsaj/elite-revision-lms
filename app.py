@@ -1830,6 +1830,12 @@ def create_app(test_config=None):
                 "pending_payouts": TutorPayout.query.filter_by(
                     status="pending"
                 ).count(),
+                "pending_resources": ResourceItem.query.join(
+                    User, ResourceItem.author_id == User.id
+                ).filter(
+                    ResourceItem.is_published.is_(False),
+                    User.role == "tutor",
+                ).count(),
             }
         }
 

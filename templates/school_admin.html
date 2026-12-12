@@ -12,6 +12,7 @@
       <a class="is-active" href="#overview"><span class="nav-icon">▤</span>Overview</a>
       <a href="#classes"><span class="nav-icon">◫</span>Classes &amp; Assignments</a>
       <a href="#learners"><span class="nav-icon">♙</span>Learners</a>
+      <a href="{{ url_for('resource_library') }}"><span class="nav-icon">▤</span>Resource Library</a>
       {% if is_principal %}<a href="#teachers"><span class="nav-icon">◎</span>Teachers</a><a href="{{ url_for('schools') }}"><span class="nav-icon">⚙</span>Billing &amp; Settings</a>{% endif %}
     </nav>
     <a class="sidebar-logout" href="{{ url_for('logout') }}">Logout</a>

@@ -101,6 +101,8 @@ def test_homepage_is_focused_and_has_single_clean_navigation(client):
     assert b"Create Free Account" in response.data
     assert b'aria-controls="primary-navigation"' in response.data
     assert b"Quick Access Portals" in response.data
+    assert b'href="/resources"' in response.data
+    assert b"Browse Resources &amp; Revision Packs" in response.data
     assert b"Students &amp; Parents" in response.data
     assert b"Tutors &amp; Creators" in response.data
     assert b"Schools LMS" in response.data
@@ -116,6 +118,59 @@ def test_homepage_is_focused_and_has_single_clean_navigation(client):
     assert b"#F4F7F5" in skin.data and b"#0B5D43" in skin.data
     assert b"@media (min-width: 768px)" in skin.data
     assert b"prefers-reduced-motion" in skin.data
+
+
+def test_resources_navigation_entry_points_and_admin_badge(client):
+    resources = client.get("/resources")
+    assert resources.status_code == 200
+    assert b'class="active" href="/resources"' in resources.data
+    assert b">Resources</a>" in resources.data
+
+    login(client)
+    dashboard = client.get("/dashboard")
+    assert dashboard.status_code == 200
+    assert b'href="/resources"' in dashboard.data
+    assert b"Browse Resource Library" in dashboard.data
+    client.post("/logout")
+
+    login(client, "parent@eliterevision.test")
+    parent = client.get("/parent")
+    assert parent.status_code == 200
+    assert b'href="/resources"' in parent.data
+    assert b"Revision Packs &amp; Resources" in parent.data
+    client.post("/logout")
+
+    login(client, "tutor@eliterevision.test")
+    tutor_studio = client.get("/tutor/studio")
+    assert tutor_studio.status_code == 200
+    assert b'href="/resources"' in tutor_studio.data
+    assert b"Public Resource Storefront" in tutor_studio.data
+    tutor_materials = client.get("/tutor/materials")
+    assert tutor_materials.status_code == 200
+    assert b'href="/resources"' in tutor_materials.data
+    client.post("/logout")
+
+    with client.application.app_context():
+        tutor = User.query.filter_by(email="tutor@eliterevision.test").one()
+        db.session.add(ResourceItem(
+            author_id=tutor.id,
+            curriculum="Kenya CBC",
+            level="Grade 8",
+            grade_level="Grade 8",
+            subject="Mathematics",
+            title="Pending tutor resource",
+            resource_type="pdf_notes",
+            access_mode="paid_single",
+            is_free=False,
+            is_published=False,
+        ))
+        db.session.commit()
+
+    login(client, "admin@eliterevision.test")
+    admin_resources = client.get("/admin/resources")
+    assert admin_resources.status_code == 200
+    assert b'href="/admin/resources"' in admin_resources.data
+    assert b"Resources<span>1</span>" in admin_resources.data
 
 
 def test_empty_catalog_seeds_six_courses_with_lessons_and_quiz_questions():
