@@ -1130,6 +1130,12 @@ def load_user(user_id):
     return db.session.get(User, int(user_id))
 
 
+def additive_column_definition(definition, dialect_name):
+    if dialect_name == "postgresql":
+        return re.sub(r"\bDATETIME\b", "TIMESTAMP", definition)
+    return definition
+
+
 def activate_parent_subscription(payment):
     subscription = Subscription.query.filter_by(
         student_id=payment.student_id
@@ -6445,8 +6451,9 @@ def create_app(test_config=None):
     def apply_additive_schema_updates():
         db.create_all()
         inspector = sqlalchemy_inspect(db.engine)
-        binary_type = "BYTEA" if db.engine.dialect.name == "postgresql" else "BLOB"
-        boolean_default = "FALSE" if db.engine.dialect.name == "postgresql" else "0"
+        dialect_name = db.engine.dialect.name
+        binary_type = "BYTEA" if dialect_name == "postgresql" else "BLOB"
+        boolean_default = "FALSE" if dialect_name == "postgresql" else "0"
         additions = {
             "users": {
                 "study_streak_days": "INTEGER NOT NULL DEFAULT 0",
@@ -6599,6 +6606,9 @@ def create_app(test_config=None):
                 existing = {column["name"] for column in inspector.get_columns(table)}
                 for column, definition in columns.items():
                     if column not in existing:
+                        definition = additive_column_definition(
+                            definition, dialect_name
+                        )
                         connection.exec_driver_sql(
                             f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
                         )

@@ -36,6 +36,7 @@ from app import (
     TuitionBooking,
     User,
     create_app,
+    additive_column_definition,
     db,
     seed_demo_data,
     seed_curriculum_data,
@@ -372,6 +373,16 @@ def test_seeder_restores_missing_practice_questions_without_duplicate_rows(clien
         assert QuizQuestion.query.filter_by(
             course_id=course.id, question_text="What is 1/2 + 1/4?"
         ).count() == 1
+
+
+def test_apply_additive_schema_updates_translates_datetime_for_postgresql():
+    definition = "subscription_expires_at DATETIME"
+    assert additive_column_definition(
+        definition, "postgresql"
+    ) == "subscription_expires_at TIMESTAMP"
+    assert additive_column_definition(
+        definition, "sqlite"
+    ) == definition
 
 
 @pytest.mark.parametrize("curriculum", ["Cambridge International", "Kenya CBC"])
