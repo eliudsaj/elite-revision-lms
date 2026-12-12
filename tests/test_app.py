@@ -2061,6 +2061,11 @@ def test_admin_resource_manager_create_edit_reset_and_delete(client):
         )
         assert os.path.isfile(stored_file)
 
+    live_detail = client.get(f"/resources/{resource_id}")
+    assert live_detail.status_code == 200
+    assert b"Admin Paid Algebra" in live_detail.data
+    assert b"resource-detail-meta" in live_detail.data
+
     edited = client.post(
         "/admin/resources",
         data={
@@ -2215,6 +2220,79 @@ def test_verified_tutor_paid_resource_requires_admin_approval(client):
         resource = db.session.get(ResourceItem, resource_id)
         assert resource.is_published
         assert resource.tutor_share_pct == 70
+
+
+def test_admin_can_create_video_and_topical_resources(client):
+    login(client, "admin@eliterevision.test")
+    video = client.post(
+        "/admin/resources",
+        data={
+            "action": "create",
+            "title": "Cambridge Video Guide",
+            "resource_type": "video_tutorial",
+            "curriculum": "Cambridge International",
+            "level": "IGCSE (Grades 10–11)",
+            "subject": "Mathematics",
+            "description": "A responsive video guide.",
+            "access_mode": "free",
+            "price_kes": "0",
+            "price_usd": "0",
+            "tutor_share_pct": "0",
+            "max_downloads_per_purchase": "5",
+            "video_url": "https://youtu.be/abcDEF12345",
+            "is_published": "on",
+        },
+        follow_redirects=True,
+    )
+    assert video.status_code == 200
+    quiz = client.post(
+        "/admin/resources",
+        data={
+            "action": "create",
+            "title": "CBC Topical Drill",
+            "resource_type": "topical_test",
+            "curriculum": "Kenya CBC",
+            "level": "Grade 8",
+            "subject": "Mathematics",
+            "description": "A multiple-choice drill.",
+            "access_mode": "free",
+            "price_kes": "0",
+            "price_usd": "0",
+            "tutor_share_pct": "0",
+            "max_downloads_per_purchase": "5",
+            "question_text": "Which value is greatest?",
+            "option_a": "1",
+            "option_b": "2",
+            "option_c": "3",
+            "option_d": "4",
+            "correct_option": "D",
+            "explanation": "Four is greatest.",
+            "is_published": "on",
+        },
+        follow_redirects=True,
+    )
+    assert quiz.status_code == 200
+    with client.application.app_context():
+        video_resource = ResourceItem.query.filter_by(
+            title="Cambridge Video Guide"
+        ).one()
+        quiz_resource = ResourceItem.query.filter_by(
+            title="CBC Topical Drill"
+        ).one()
+        assert video_resource.video_url == (
+            "https://www.youtube-nocookie.com/embed/abcDEF12345"
+        )
+        assert quiz_resource.practice_json["correct"] == "D"
+        video_id = video_resource.id
+        quiz_id = quiz_resource.id
+
+    video_detail = client.get(f"/resources/{video_id}")
+    quiz_detail = client.get(f"/resources/{quiz_id}")
+    assert video_detail.status_code == 200
+    assert quiz_detail.status_code == 200
+    assert b"resource-video-frame" in video_detail.data
+    assert b"resource-practice-options" in quiz_detail.data
+
 
 
 def test_resource_school_pricing_and_workspace_pages_render(client):

@@ -817,8 +817,156 @@ table tbody tr:hover {
   color: var(--text-secondary);
 }
 
+.resource-detail-page {
+  width: min(1120px, calc(100% - 32px));
+  margin-inline: auto;
+  padding-block: clamp(28px, 5vw, 64px);
+}
+
+.resource-detail-card {
+  display: grid;
+  gap: 22px;
+  padding: clamp(20px, 4vw, 36px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow);
+}
+
+.resource-detail-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.resource-curriculum-meta {
+  color: var(--text-secondary);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.resource-rich-content {
+  padding: clamp(18px, 3vw, 28px);
+  line-height: 1.7;
+}
+
+.resource-rich-content h2,
+.resource-rich-content h3,
+.resource-rich-content h4 {
+  margin-top: 1.25em;
+}
+
+.resource-rich-content p,
+.resource-rich-content li {
+  line-height: 1.7;
+}
+
+.resource-practice {
+  padding: clamp(18px, 3vw, 28px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-cream-alt);
+}
+
+.resource-practice-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.resource-practice-options {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
+
+.resource-practice-options label {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+
+.resource-practice-options label:hover,
+.resource-practice-options label:has(input:checked) {
+  border-color: var(--emerald-700);
+  background: var(--emerald-100);
+}
+
+.resource-practice-options input {
+  min-height: auto;
+  accent-color: var(--emerald-700);
+}
+
+.resource-practice-form > button {
+  align-self: flex-start;
+}
+
+.resource-video-frame {
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow);
+}
+
+.resource-video-frame iframe,
+.resource-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: var(--radius-card);
+}
+
+.resource-paywall {
+  display: grid;
+  gap: 14px;
+  padding: clamp(20px, 4vw, 32px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-cream-alt);
+}
+
+.resource-paywall form {
+  display: grid;
+  gap: 12px;
+}
+
+.resource-paywall .btn,
+.resource-paywall .button {
+  justify-self: start;
+}
+
+.resource-admin-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  align-items: end;
+  margin-bottom: 18px;
+  padding: 18px;
+}
+
+.resource-admin-filters label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
 @media (max-width: 900px) {
   .resource-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .resource-admin-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -849,6 +997,25 @@ table tbody tr:hover {
 
   .resource-card-footer .button {
     width: 100%;
+  }
+
+  .resource-detail-page {
+    width: min(100% - 24px, 1120px);
+  }
+
+  .resource-detail-meta {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .resource-practice-form > button,
+  .resource-paywall .btn,
+  .resource-paywall .button {
+    width: 100%;
+  }
+
+  .resource-admin-filters {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -23,6 +23,7 @@
         </label>
         <label class="upload-wide">Short description<textarea name="description" rows="2" maxlength="500">{{ resource.description }}</textarea></label>
         <label class="upload-wide">Replace attached file (optional)<input name="material_file" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"></label>
+        <label class="upload-wide">Replace preview PDF (optional)<input name="preview_file" type="file" accept=".pdf"></label>
         {% if resource.pdf_filename %}<small class="upload-wide">Current file: {{ resource.pdf_filename }}</small>{% endif %}
         <label class="upload-wide">Notes or summary<textarea name="content_html" rows="7">{{ resource.content_html }}</textarea></label>
         <label class="upload-wide">Video URL<input name="video_url" value="{{ resource.video_url or '' }}" type="url"></label>
@@ -30,8 +31,12 @@
         {% for letter in 'ABCD' %}<label>Option {{ letter }}<input name="option_{{ letter|lower }}" value="{{ resource.practice_json.options[loop.index0] if resource.practice_json and resource.practice_json.options|length >= loop.index else '' }}"></label>{% endfor %}
         <label>Correct option<select name="correct_option"><option value="">Select</option>{% for letter in 'ABCD' %}<option value="{{ letter }}" {{ 'selected' if resource.practice_json and resource.practice_json.correct == letter else '' }}>{{ letter }}</option>{% endfor %}</select></label>
         <label>Explanation<input name="explanation" value="{{ resource.practice_json.explanation if resource.practice_json else '' }}"></label>
+        <label>Access mode<select name="access_mode"><option value="free" {{ 'selected' if resource.access_mode == 'free' else '' }}>Free</option><option value="subscription" {{ 'selected' if resource.access_mode == 'subscription' else '' }}>Included with subscription</option><option value="paid_single" {{ 'selected' if resource.access_mode == 'paid_single' else '' }}>Paid one-time fee</option></select></label>
+        <label>Price KES<input name="price_kes" type="number" min="0" value="{{ resource.price_kes }}"></label>
+        <label>Price USD<input name="price_usd" type="number" min="0" step="0.01" value="{{ resource.price_usd }}"></label>
+        <label>Download cap<input name="max_downloads_per_purchase" type="number" min="0" value="{{ resource.max_downloads_per_purchase }}"></label>
+        <label class="check-row"><input type="checkbox" name="watermark_enabled" {{ 'checked' if resource.watermark_enabled else '' }}> Watermark PDF</label>
       </div>
-      <label class="studio-free-toggle"><input type="checkbox" name="is_free" {{ 'checked' if resource.is_free else '' }}> Publish as a free sample</label>
       <div class="edit-actions"><button class="portal-button portal-button-primary" type="submit">Save changes</button><a class="portal-button portal-button-secondary" href="{{ url_for('tutor_studio') }}">Cancel</a></div>
     </form>
   </section>

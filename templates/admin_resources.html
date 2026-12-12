@@ -3,6 +3,14 @@
 {% block admin_content %}
 <section class="builder-page admin-page">
   <div class="builder-heading"><div><span class="eyebrow dark-eyebrow">ADMINISTRATION</span><h1>Digital resource store</h1><p>Upload, price, publish and reconcile paid learning packs.</p></div></div>
+  <form method="get" class="panel resource-admin-filters">
+    <label>Search<input name="search" value="{{ search }}" placeholder="Title or description"></label>
+    <label>Curriculum<select name="curriculum"><option value="">All curricula</option>{% for name in taxonomy %}<option {{ 'selected' if curriculum_filter == name else '' }}>{{ name }}</option>{% endfor %}</select></label>
+    <label>Grade / stage<select name="level"><option value="">All grades</option>{% for level in levels %}<option {{ 'selected' if level_filter == level else '' }}>{{ level }}</option>{% endfor %}</select></label>
+    <label>Type<select name="type"><option value="">All types</option>{% for key, label in resource_types.items() %}<option value="{{ key }}" {{ 'selected' if type_filter == key else '' }}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Approval<select name="status"><option value="">All</option><option value="published" {{ 'selected' if status_filter == 'published' else '' }}>Published</option><option value="pending" {{ 'selected' if status_filter == 'pending' else '' }}>Pending approval</option></select></label>
+    <button class="button button-outline">Filter resources</button>
+  </form>
   <section class="panel">
     <h2>Create resource</h2>
     <form method="post" enctype="multipart/form-data" class="builder-fields">
@@ -18,9 +26,15 @@
       <label>Price USD<input name="price_usd" type="number" min="0" step="0.01" value="0"></label>
       <label>Tutor share %<input name="tutor_share_pct" type="number" min="0" max="100" value="0"></label>
       <label>Download cap<input name="max_downloads_per_purchase" type="number" min="0" value="5"><small>0 = unlimited</small></label>
-      <label>Main PDF / document / ZIP<input name="resource_file" type="file" accept=".pdf,.doc,.docx,.zip" required></label>
+      <label>Main PDF / document / ZIP<input name="resource_file" type="file" accept=".pdf,.doc,.docx,.zip"></label>
       <label>Free preview PDF<input name="preview_file" type="file" accept=".pdf"></label>
       <label class="check-row"><input type="checkbox" name="watermark_enabled" checked> Watermark paid/subscription PDFs</label>
+      <label class="builder-wide">Summary / notes<textarea name="content_html" rows="4"></textarea></label>
+      <label class="builder-wide">Video URL<input name="video_url" type="url" placeholder="YouTube, Vimeo or HTTPS MP4"></label>
+      <label>Quiz question<input name="question_text"></label>
+      {% for letter in 'ABCD' %}<label>Option {{ letter }}<input name="option_{{ letter|lower }}"></label>{% endfor %}
+      <label>Correct option<select name="correct_option"><option value="">Select</option>{% for letter in 'ABCD' %}<option>{{ letter }}</option>{% endfor %}</select></label>
+      <label>Explanation<input name="explanation"></label>
       <label class="check-row"><input type="checkbox" name="is_published"> Publish immediately</label>
       <button class="button button-green">Create resource</button>
     </form>
@@ -28,7 +42,8 @@
   <div class="payment-review-list">
     {% for resource in resources %}
     <article class="panel payment-review-card">
-      <div><span class="publish-state {{ 'is-published' if resource.is_published else '' }}">{{ 'Published' if resource.is_published else 'Draft' }}</span><h2>{{ resource.title }}</h2><p>{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</p><div class="credentials-grid"><div><small>Access</small><strong>{{ resource.access_mode|replace('_',' ')|title }}</strong></div><div><small>Sales / downloads</small><strong>{{ purchase_totals[resource.id].sales }} / {{ purchase_totals[resource.id].downloads }}</strong></div><div><small>Gross revenue</small><strong>KES {{ purchase_totals[resource.id].gross_kes }} / USD {{ purchase_totals[resource.id].gross_usd }}</strong></div><div><small>Tutor share accrued</small><strong>KES {{ purchase_totals[resource.id].tutor_kes }} / USD {{ purchase_totals[resource.id].tutor_usd }}</strong></div><div><small>Platform net</small><strong>KES {{ purchase_totals[resource.id].gross_kes - purchase_totals[resource.id].tutor_kes }} / USD {{ purchase_totals[resource.id].gross_usd - purchase_totals[resource.id].tutor_usd }}</strong></div></div></div>
+      <div><span class="publish-state {{ 'is-published' if resource.is_published else '' }}">{{ 'Published' if resource.is_published else 'Pending approval' }}</span><h2>{{ resource.title }}</h2><p>{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</p><div class="credentials-grid"><div><small>Access</small><strong>{{ resource.access_mode|replace('_',' ')|title }}</strong></div><div><small>Sales / downloads</small><strong>{{ purchase_totals[resource.id].sales }} / {{ purchase_totals[resource.id].downloads }}</strong></div><div><small>Gross revenue</small><strong>KES {{ purchase_totals[resource.id].gross_kes }} / USD {{ purchase_totals[resource.id].gross_usd }}</strong></div><div><small>Tutor share accrued</small><strong>KES {{ purchase_totals[resource.id].tutor_kes }} / USD {{ purchase_totals[resource.id].tutor_usd }}</strong></div><div><small>Platform net</small><strong>KES {{ purchase_totals[resource.id].gross_kes - purchase_totals[resource.id].tutor_kes }} / USD {{ purchase_totals[resource.id].gross_usd - purchase_totals[resource.id].tutor_usd }}</strong></div></div></div>
+      <a class="button button-outline button-small" href="{{ url_for('resource_detail', resource_id=resource.id) }}" target="_blank" rel="noopener">View live resource ↗</a>
       <details><summary>Edit resource</summary><form method="post" enctype="multipart/form-data" class="builder-fields">
         <input type="hidden" name="action" value="edit"><input type="hidden" name="resource_id" value="{{ resource.id }}">
         <label>Title<input name="title" value="{{ resource.title }}" required></label>
@@ -37,6 +52,12 @@
         <label>Grade / stage<input name="level" value="{{ resource.level }}" required></label>
         <label>Subject<input name="subject" value="{{ resource.subject }}" required></label>
         <label>Description<textarea name="description">{{ resource.description }}</textarea></label>
+        <label class="builder-wide">Summary / notes<textarea name="content_html" rows="4">{{ resource.content_html }}</textarea></label>
+        <label class="builder-wide">Video URL<input name="video_url" type="url" value="{{ resource.video_url or '' }}"></label>
+        <label>Quiz question<input name="question_text" value="{{ resource.practice_json.question if resource.practice_json else '' }}"></label>
+        {% for letter in 'ABCD' %}<label>Option {{ letter }}<input name="option_{{ letter|lower }}" value="{{ resource.practice_json.options[loop.index0] if resource.practice_json and resource.practice_json.options|length >= loop.index else '' }}"></label>{% endfor %}
+        <label>Correct option<select name="correct_option"><option value="">Select</option>{% for letter in 'ABCD' %}<option value="{{ letter }}" {{ 'selected' if resource.practice_json and resource.practice_json.correct == letter else '' }}>{{ letter }}</option>{% endfor %}</select></label>
+        <label>Explanation<input name="explanation" value="{{ resource.practice_json.explanation if resource.practice_json else '' }}"></label>
         <label>Access mode<select name="access_mode"><option value="free" {{ 'selected' if resource.access_mode == 'free' else '' }}>Free</option><option value="subscription" {{ 'selected' if resource.access_mode == 'subscription' else '' }}>Included with subscription</option><option value="paid_single" {{ 'selected' if resource.access_mode == 'paid_single' else '' }}>Paid one-time fee</option></select></label>
         <label>Price KES<input name="price_kes" type="number" min="0" value="{{ resource.price_kes }}"></label>
         <label>Price USD<input name="price_usd" type="number" min="0" step="0.01" value="{{ resource.price_usd }}"></label>

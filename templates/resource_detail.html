@@ -2,10 +2,10 @@
 {% block title %}{{ resource.title }}{% endblock %}
 {% block content %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<section class="resource-detail-page">
+<section class="catalog-page resource-detail-page">
   <a class="text-link" href="{{ url_for('resource_library', curriculum=resource.curriculum) }}">← Back to the free library</a>
   <article class="resource-detail-card">
-    <div class="resource-detail-meta"><span class="resource-type-pill type-{{ resource.resource_type }}">{{ {'study_notes': 'Study notes', 'video_tutorial': 'Video tutorial', 'topical_test': 'Topical practice test', 'pdf_notes': 'PDF notes', 'past_paper': 'Past paper'}[resource.resource_type] }}</span><span>{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</span></div>
+    <div class="resource-detail-meta"><span class="resource-type-pill badge type-{{ resource.resource_type }}">{{ 'Paid pack' if resource.access_mode == 'paid_single' else 'Subscription pack' if resource.access_mode == 'subscription' else {'study_notes': 'Study notes', 'video_tutorial': 'Video tutorial', 'topical_test': 'Topical practice test', 'pdf_notes': 'PDF notes', 'past_paper': 'Past paper'}[resource.resource_type] }}</span><span class="resource-curriculum-meta">{{ resource.curriculum }} · {{ resource.level }} · {{ resource.subject }}</span></div>
     <h1>{{ resource.title }}</h1><p class="resource-detail-description">{{ resource.description }}</p>
     {% if unlocked %}
       {% if resource.resource_type == 'video_tutorial' and video_embed_url %}
@@ -16,17 +16,17 @@
       {% if resource.resource_type == 'topical_test' and resource.practice_json %}
         <section class="resource-practice">
           <h2>Check your understanding</h2><p>{{ resource.practice_json.question }}</p>
-          <form method="post" action="{{ url_for('practice_resource', resource_id=resource.id) }}">
-            {% for option in resource.practice_json.options %}{% set letter = 'ABCD'[loop.index0] %}<label><input type="radio" name="answer" value="{{ letter }}" required><span><b>{{ letter }}.</b> {{ option }}</span></label>{% endfor %}
-            <button class="button button-green button-small">Check answer</button>
+          <form method="post" action="{{ url_for('practice_resource', resource_id=resource.id) }}" class="resource-practice-form">
+            <div class="resource-practice-options">{% for option in resource.practice_json.options %}{% set letter = 'ABCD'[loop.index0] %}<label><input type="radio" name="answer" value="{{ letter }}" required><span><b>{{ letter }}.</b> {{ option }}</span></label>{% endfor %}</div>
+            <button class="button button-green button-small btn">Check answer</button>
           </form>
           {% if practice_result %}<div class="practice-feedback {{ 'feedback-correct' if practice_result.correct else 'feedback-incorrect' }}"><strong>{{ 'Correct — well done.' if practice_result.correct else 'Not quite — review the explanation.' }}</strong><p>{{ practice_result.explanation }}</p></div>{% endif %}
         </section>
       {% endif %}
-      <div class="rich-content resource-rich-content">{{ resource.content_html|safe }}</div>
+      <div class="rich-content resource-rich-content card">{{ resource.content_html|safe }}</div>
       {% if resource.file_path %}
         {% if current_user.is_authenticated and (current_user.role in ('student', 'admin', 'system_admin') or (current_user.role == 'parent' and purchase) or resource.author_id == current_user.id) %}
-          <a class="button button-outline" href="{{ url_for('download_resource', resource_id=resource.id) }}">Download material ↧</a>
+          <a class="button button-outline btn" href="{{ url_for('download_resource', resource_id=resource.id) }}">Download material ↧</a>
         {% else %}
           <a class="button button-outline" href="{{ url_for('login', next=request.url) }}">Sign in to download ↧</a>
         {% endif %}
@@ -34,15 +34,15 @@
       {% if current_user.is_authenticated and current_user.role == 'student' %}<form class="resource-complete-form" method="post" action="{{ url_for('complete_resource', resource_id=resource.id) }}"><button class="button button-green">Mark this resource complete</button></form>{% endif %}
       {% if resource.author_id %}<p class="resource-credit">Created by a verified Elite Revision educator.</p>{% endif %}
     {% else %}
-      <section class="resource-paywall"><span class="resource-lock" aria-hidden="true">✦</span><h2>Preview first. Unlock when you’re ready.</h2>      {% if resource.preview_r2_key %}<a class="button button-outline" href="{{ url_for('resource_preview', resource_id=resource.id) }}">Free preview ↗</a>{% endif %}{% if resource.access_mode == 'paid_single' %}
+      <section class="resource-paywall card"><span class="resource-lock" aria-hidden="true">✦</span><h2>Preview first. Unlock when you’re ready.</h2>      {% if resource.preview_r2_key %}<a class="button button-outline btn" href="{{ url_for('resource_preview', resource_id=resource.id) }}">Free preview ↗</a>{% endif %}{% if resource.access_mode == 'paid_single' %}
       <p>Buy this resource once for KES {{ resource.price_kes }} / USD {{ resource.price_usd }}.</p>
       {% if current_user.is_authenticated %}<form method="post" action="{{ url_for('resource_checkout', resource_id=resource.id) }}" class="checkout-status-form" data-payment-status-form>
         {% if current_user.role == 'parent' %}<label>Learner<select name="student_id" required>{% for child in current_user.children %}<option value="{{ child.id }}">{{ child.full_name }}</option>{% endfor %}</select></label>{% endif %}
         <label>Currency<select name="currency"><option value="KES">KES</option><option value="USD">USD</option></select></label>
         <label>Method<select name="method"><option value="mpesa">M-Pesa STK Push</option><option value="card">IntaSend card</option></select></label>
         <label>Phone number<input name="phone_number" placeholder="0712345678"></label>
-        <button class="button button-green">Buy now</button><p class="checkout-status-message" role="status"></p>
-      </form>{% else %}<a class="button button-green" href="{{ url_for('login', next=request.url) }}">Sign in to buy</a>{% endif %}
+        <button class="button button-green btn">Buy now</button><p class="checkout-status-message" role="status"></p>
+      </form>{% else %}<a class="button button-green btn" href="{{ url_for('login', next=request.url) }}">Sign in to buy</a>{% endif %}
       {% else %}<p>This complete pack is included with a Standard or Diaspora plan.</p><a class="button button-green" href="{{ url_for('pricing') }}">Compare plans</a>{% endif %}</section>
     {% endif %}
   </article>

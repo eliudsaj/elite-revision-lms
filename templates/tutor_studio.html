@@ -144,6 +144,7 @@
             <small>{{ 'Free sample' if item.is_free else 'Full material' }} · {{ item.view_count }} views · {{ item.completion_count }} completions{% if item.pdf_filename %} · {{ item.pdf_filename }}{% endif %}</small>
           </div>
           <div class="studio-material-actions">
+            <a class="portal-text-link" href="{{ url_for('resource_detail', resource_id=item.id) }}" target="_blank" rel="noopener">View</a>
             <a class="portal-text-link" href="{{ url_for('edit_tutor_material', resource_id=item.id) }}">Edit</a>
             <form method="post" action="{{ url_for('delete_tutor_material', resource_id=item.id) }}" onsubmit="return confirm('Delete this material?');">
               <button class="material-delete-button" type="submit">Delete</button>

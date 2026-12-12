@@ -2746,6 +2746,7 @@ def create_app(test_config=None):
                 }
 
             uploaded = request.files.get("material_file")
+            preview_upload = request.files.get("preview_file")
             has_upload = bool(uploaded and uploaded.filename)
             if (
                 resource_type in {"pdf_notes", "past_paper"}
@@ -2755,19 +2756,40 @@ def create_app(test_config=None):
                 return redirect(url_for("edit_tutor_material", resource_id=resource.id))
 
             old_file_path = resource.file_path
+            old_preview_path = resource.preview_r2_key
             new_file_path = None
+            new_preview_path = None
+            clear_old_file = (
+                resource_type not in {"pdf_notes", "past_paper"}
+                and bool(old_file_path)
+            )
             if has_upload:
                 try:
-                    new_file_path, new_filename = save_material_file(uploaded)
+                    new_file_path, new_filename = save_resource_file(uploaded)
                 except ValueError as exc:
                     flash(str(exc), "error")
                     return redirect(url_for("edit_tutor_material", resource_id=resource.id))
                 resource.file_path = new_file_path
                 resource.pdf_filename = new_filename
+                if (
+                    mimetypes.guess_type(new_filename)[0] == "application/pdf"
+                    and not current_app.config["R2_ENABLED"]
+                ):
+                    resource.page_count = resource_page_count(
+                        fetch_resource_bytes(new_file_path)
+                    )
+            if preview_upload and preview_upload.filename:
+                try:
+                    new_preview_path, _ = save_resource_file(preview_upload)
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+                resource.preview_r2_key = new_preview_path
 
             resource.title = title
             resource.curriculum = curriculum
             resource.level = level
+            resource.grade_level = level[:100]
             resource.subject = subject
             resource.resource_type = resource_type
             resource.course_id = selected_lesson.course_id if selected_lesson else None
@@ -2775,6 +2797,39 @@ def create_app(test_config=None):
             resource.description = request.form.get("description", "").strip()[:500]
             resource.video_url = video_url
             resource.practice_json = practice_json
+            access_mode = request.form.get("access_mode", "free")
+            if access_mode not in {"free", "subscription", "paid_single"}:
+                flash("Choose a valid resource access mode.", "error")
+                return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+            try:
+                price_kes = int(request.form.get("price_kes", "0") or 0)
+                price_usd = Decimal(request.form.get("price_usd", "0") or 0)
+                max_downloads = int(
+                    request.form.get("max_downloads_per_purchase", "5") or 5
+                )
+                if (
+                    price_kes < 0
+                    or price_usd < 0
+                    or max_downloads < 0
+                    or access_mode == "paid_single"
+                    and not (price_kes or price_usd)
+                ):
+                    raise InvalidOperation
+            except (InvalidOperation, ValueError):
+                flash("Enter valid resource prices and download limits.", "error")
+                return redirect(url_for("edit_tutor_material", resource_id=resource.id))
+            resource.access_mode = access_mode
+            resource.price_kes = price_kes
+            resource.price_usd = price_usd
+            resource.max_downloads_per_purchase = max_downloads
+            resource.watermark_enabled = (
+                request.form.get("watermark_enabled") == "on"
+            )
+            resource.is_free = access_mode == "free"
+            resource.is_published = access_mode == "free"
+            if clear_old_file:
+                resource.file_path = None
+                resource.pdf_filename = None
             if resource_type == "study_notes":
                 resource.content_html = sanitize_rich_text(request.form.get("content_html", ""))
             elif resource_type == "video_tutorial":
@@ -2791,9 +2846,12 @@ def create_app(test_config=None):
             except SQLAlchemyError:
                 db.session.rollback()
                 delete_material_file(new_file_path)
+                delete_material_file(new_preview_path)
                 raise
-            if has_upload and old_file_path:
+            if (has_upload or clear_old_file) and old_file_path:
                 delete_material_file(old_file_path)
+            if new_preview_path and old_preview_path:
+                delete_material_file(old_preview_path)
             flash("Your learning material was updated.", "success")
             return redirect(url_for("tutor_studio"))
 
@@ -2812,13 +2870,24 @@ def create_app(test_config=None):
             id=resource_id, author_id=current_user.id
         ).first_or_404()
         stored_path = resource.file_path
+        preview_path = resource.preview_r2_key
         SchoolAssignment.query.filter_by(resource_id=resource.id).update(
             {SchoolAssignment.resource_id: None},
             synchronize_session=False,
         )
+        ResourceSaleLedger.query.filter_by(
+            resource_id=resource.id
+        ).delete(synchronize_session=False)
+        ResourcePurchase.query.filter_by(
+            resource_id=resource.id
+        ).delete(synchronize_session=False)
+        ResourceUsage.query.filter_by(
+            resource_id=resource.id
+        ).delete(synchronize_session=False)
         db.session.delete(resource)
         db.session.commit()
         delete_material_file(stored_path)
+        delete_material_file(preview_path)
         flash("Your material was deleted.", "success")
         return redirect(url_for("tutor_studio"))
 
@@ -4589,6 +4658,7 @@ def create_app(test_config=None):
             level = request.form.get("level", "").strip()
             subject = request.form.get("subject", "").strip()
             access_mode = request.form.get("access_mode", "")
+            resource_type = request.form.get("resource_type", "")
             try:
                 price_kes = int(request.form.get("price_kes", "0") or 0)
                 price_usd = Decimal(request.form.get("price_usd", "0") or 0)
@@ -4602,6 +4672,7 @@ def create_app(test_config=None):
                     not title or not level or not subject
                     or curriculum not in {"Cambridge International", "Kenya CBC"}
                     or access_mode not in {"free", "subscription", "paid_single"}
+                    or resource_type not in RESOURCE_TYPES
                     or price_kes < 0
                     or price_usd < 0
                     or not 0 <= tutor_share_pct <= 100
@@ -4614,20 +4685,56 @@ def create_app(test_config=None):
 
             uploaded = request.files.get("resource_file")
             preview = request.files.get("preview_file")
-            if resource is None and (
-                not uploaded or not uploaded.filename
+            if (
+                resource is None
+                and resource_type in {"pdf_notes", "past_paper"}
+                and (not uploaded or not uploaded.filename)
             ):
                 flash("Upload the main resource file.", "error")
                 return redirect(url_for("admin_resources"))
+            if resource_type == "video_tutorial":
+                try:
+                    video_url = normalize_video_embed_url(
+                        request.form.get("video_url", "")
+                    )
+                except ValueError as exc:
+                    flash(str(exc), "error")
+                    return redirect(url_for("admin_resources"))
+            else:
+                video_url = None
+            practice_json = None
+            if resource_type == "topical_test":
+                options = [
+                    request.form.get(f"option_{letter.lower()}", "").strip()
+                    for letter in "ABCD"
+                ]
+                correct = request.form.get("correct_option", "")
+                question = request.form.get("question_text", "").strip()
+                if not question or not all(options) or correct not in {
+                    "A", "B", "C", "D"
+                }:
+                    flash("Enter the quiz question, all four options and the correct answer.", "error")
+                    return redirect(url_for("admin_resources"))
+                practice_json = {
+                    "question": question,
+                    "options": options,
+                    "correct": correct,
+                    "explanation": request.form.get("explanation", "").strip(),
+                }
             old_file_path = resource.file_path if resource else None
             old_preview_path = resource.preview_r2_key if resource else None
             new_file_path = None
             new_preview_path = None
+            clear_old_file = bool(
+                resource
+                and resource_type not in {"pdf_notes", "past_paper"}
+                and old_file_path
+            )
             try:
                 if uploaded and uploaded.filename:
                     new_file_path, pdf_filename = save_resource_file(uploaded)
                 else:
-                    pdf_filename = resource.pdf_filename
+                    pdf_filename = resource.pdf_filename if resource else None
                 if preview and preview.filename:
                     new_preview_path, _ = save_material_file(preview)
                 if resource is None:
@@ -4648,6 +4755,8 @@ def create_app(test_config=None):
                 resource.content_html = sanitize_rich_text(
                     request.form.get("content_html", "")
                 )
+                resource.video_url = video_url
+                resource.practice_json = practice_json
                 resource.access_mode = access_mode
                 resource.price_kes = price_kes
                 resource.price_usd = price_usd
@@ -4660,18 +4769,22 @@ def create_app(test_config=None):
                 resource.is_published = (
                     request.form.get("is_published") == "on"
                 )
-                resource.resource_type = request.form.get(
-                    "resource_type", "pdf_notes"
-                )
+                resource.resource_type = resource_type
                 if new_file_path:
                     resource.file_path = new_file_path
                     resource.pdf_filename = pdf_filename
-                    if mimetypes.guess_type(pdf_filename)[0] == "application/pdf":
+                    if (
+                        mimetypes.guess_type(pdf_filename)[0] == "application/pdf"
+                        and not current_app.config["R2_ENABLED"]
+                    ):
                         resource.page_count = resource_page_count(
                             fetch_resource_bytes(new_file_path)
                         )
                 if new_preview_path:
                     resource.preview_r2_key = new_preview_path
+                if clear_old_file:
+                    resource.file_path = None
+                    resource.pdf_filename = None
                 db.session.commit()
             except (ValueError, SQLAlchemyError) as exc:
                 db.session.rollback()
@@ -4681,14 +4794,39 @@ def create_app(test_config=None):
                     delete_material_file(new_preview_path)
                 flash(str(exc), "error")
                 return redirect(url_for("admin_resources"))
-            if new_file_path and old_file_path:
+            if (new_file_path or clear_old_file) and old_file_path:
                 delete_material_file(old_file_path)
             if new_preview_path and old_preview_path:
                 delete_material_file(old_preview_path)
             flash("Resource saved.", "success")
             return redirect(url_for("admin_resources"))
 
-        resources = ResourceItem.query.order_by(
+        search = request.args.get("search", "").strip()
+        curriculum_filter = request.args.get("curriculum", "")
+        level_filter = request.args.get("level", "")
+        type_filter = request.args.get("type", "")
+        status_filter = request.args.get("status", "")
+        resources_query = ResourceItem.query
+        if search:
+            resources_query = resources_query.filter(or_(
+                ResourceItem.title.ilike(f"%{search}%"),
+                ResourceItem.description.ilike(f"%{search}%"),
+            ))
+        if curriculum_filter:
+            resources_query = resources_query.filter_by(
+                curriculum=curriculum_filter
+            )
+        if level_filter:
+            resources_query = resources_query.filter_by(level=level_filter)
+        if type_filter:
+            resources_query = resources_query.filter_by(
+                resource_type=type_filter
+            )
+        if status_filter == "published":
+            resources_query = resources_query.filter_by(is_published=True)
+        elif status_filter == "pending":
+            resources_query = resources_query.filter_by(is_published=False)
+        resources = resources_query.order_by(
             ResourceItem.created_at.desc()
         ).all()
         purchase_totals = {}
@@ -4722,6 +4860,16 @@ def create_app(test_config=None):
             purchase_totals=purchase_totals,
             taxonomy=CURRICULUM_TAXONOMY,
             resource_types=RESOURCE_TYPES,
+            search=search,
+            curriculum_filter=curriculum_filter,
+            level_filter=level_filter,
+            type_filter=type_filter,
+            status_filter=status_filter,
+            levels=sorted(
+                {item.level for item in ResourceItem.query.with_entities(
+                    ResourceItem.level
+                ).distinct().all()}
+            ),
         )
 
     @app.route("/tutor/materials", methods=["GET", "POST"])
